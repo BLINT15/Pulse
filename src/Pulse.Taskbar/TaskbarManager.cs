@@ -24,8 +24,7 @@ public sealed class TaskbarManager : IDisposable
     private static readonly TimeSpan Debounce = TimeSpan.FromMilliseconds(300);
     private static readonly TimeSpan FallbackGrace = TimeSpan.FromSeconds(10);
 
-    private readonly IReadOnlyList<ModuleDefinition> _modules;
-    private readonly IReadOnlyList<ModuleRequest> _requests;
+    private volatile Func<TaskbarInfo, IReadOnlyList<ModuleDefinition>> _modulesFor;
     private readonly Dictionary<nint, State> _states = new();
     private readonly AutoResetEvent _signal = new(false);
     private readonly Thread _watcher;
@@ -41,10 +40,13 @@ public sealed class TaskbarManager : IDisposable
     private double _probeMsTotal;
     private double _lastTickMs;
 
-    public TaskbarManager(IReadOnlyList<ModuleDefinition> modules)
+    public TaskbarManager(IReadOnlyList<ModuleDefinition> modules) : this(_ => modules) { }
+
+    /// <param name="modulesFor">The widgets for one taskbar (settings: which widgets, which side, which monitors).
+    /// Called on the watcher thread whenever a taskbar's widgets are (re)created.</param>
+    public TaskbarManager(Func<TaskbarInfo, IReadOnlyList<ModuleDefinition>> modulesFor)
     {
-        _modules = modules;
-        _requests = modules.Select(m => m.Request).ToList();
+        _modulesFor = modulesFor;
         Ui = new TaskbarUiThread();
         _watcher = new Thread(WatchLoop) { Name = "Pulse.TaskbarWatcher", IsBackground = true };
     }
@@ -64,6 +66,13 @@ public sealed class TaskbarManager : IDisposable
         _reason = reason;
         Interlocked.Exchange(ref _rebuildRequested, 1);
         _signal.Set();
+    }
+
+    /// <summary>Use a new set of widgets per taskbar: every widget window is recreated.</summary>
+    public void Configure(Func<TaskbarInfo, IReadOnlyList<ModuleDefinition>> modulesFor, string reason)
+    {
+        _modulesFor = modulesFor;
+        RequestRebuild(reason);
     }
 
     /// <summary>Measure the taskbars again right away (settings change, work area change).</summary>
@@ -196,7 +205,7 @@ public sealed class TaskbarManager : IDisposable
             if (st.Probe is { HasData: true } probe)
             {
                 var input = new TaskbarLayoutInput(st.Info.Bounds, st.Info.Scale, st.Info.Edge, probe.Obstacles, probe.MainCluster);
-                var layout = LayoutEngine.Compute(input, _requests);
+                var layout = LayoutEngine.Compute(input, st.Host.Requests);
                 var host = st.Host;
                 if (st.NeedsApply || !layout.SameAs(st.Layout))
                 {
@@ -225,6 +234,7 @@ public sealed class TaskbarManager : IDisposable
     private void StartProbeIfDue(State st, bool force)
     {
         if (st.Pending is not null) return; // still running from an earlier tick
+        if (st.Host.Requests.Count == 0) return; // no widgets on this taskbar (turned off in the settings)
         if (!force && DateTime.UtcNow - st.LastProbeAt < ProbeInterval) return;
         var info = st.Info;
         st.LastProbeAt = DateTime.UtcNow;
@@ -279,8 +289,17 @@ public sealed class TaskbarManager : IDisposable
             st.Probe = result;
     }
 
-    private TaskbarHost NewHost(TaskbarInfo info, int index) =>
-        new(info.Hwnd, new WidgetContext(index, info.IsPrimary, info.MonitorName), _modules);
+    private TaskbarHost NewHost(TaskbarInfo info, int index)
+    {
+        IReadOnlyList<ModuleDefinition> modules;
+        try { modules = _modulesFor(info); }
+        catch (Exception ex)
+        {
+            Log.Error($"Could not decide the widgets of taskbar #{index}", ex);
+            modules = [];
+        }
+        return new(info.Hwnd, new WidgetContext(index, info.IsPrimary, info.MonitorName), modules);
+    }
 
     private void DisposeHost(State st)
     {

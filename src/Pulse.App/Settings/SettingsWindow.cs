@@ -1,0 +1,587 @@
+#pragma warning disable WPF0001 // ThemeMode (the built-in Fluent theme) is marked experimental in .NET 9/10
+using System.Diagnostics;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using Pulse.App.Services;
+using Pulse.Core;
+using Pulse.Core.Input;
+using Pulse.Core.Settings;
+using Pulse.Media.Audio;
+using Pulse.Taskbar;
+
+namespace Pulse.App.Settings;
+
+/// <summary>What the settings window works with.</summary>
+internal sealed record SettingsServices(
+    SettingsStore Store,
+    AudioDevices Audio,
+    Func<IReadOnlyList<TaskbarStatus>> Taskbars,
+    Action<bool> SuspendHotkeys,
+    Func<string?> MicHotkeyProblem,
+    Action<LockKey> PreviewLockKey,
+    Action OpenLogs,
+    Action ShowDeveloperWindow);
+
+/// <summary>
+/// Pulse's settings, in the look of Windows 11 Settings (the built-in Fluent theme, Mica).
+/// Every change applies and is saved at once; there is no OK / Cancel.
+/// </summary>
+internal sealed class SettingsWindow : Window
+{
+    private const string IconFont = "Segoe Fluent Icons, Segoe MDL2 Assets";
+
+    /// <summary>Index of the "Hang" page (the audio panel's settings button opens it).</summary>
+    public const int AudioPage = 4;
+
+    private readonly SettingsServices _services;
+    private readonly ListBox _nav = new();
+    private readonly ContentControl _page = new();
+    private readonly ScrollViewer _scroll;
+    private readonly List<(string Glyph, string Title, Func<UIElement> Build)> _pages;
+    private bool _changing;
+
+    public SettingsWindow(SettingsServices services)
+    {
+        _services = services;
+        ThemeMode = ThemeMode.System;
+        Title = "Pulse – beállítások";
+        Width = 920;
+        Height = 680;
+        MinWidth = 680;
+        MinHeight = 420;
+        WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        try { Icon = BitmapFrame.Create(new Uri("pack://application:,,,/Assets/Pulse.ico")); }
+        catch (Exception ex) { Log.Warn($"Settings window icon: {ex.Message}"); }
+
+        _pages =
+        [
+            ("\uE713", "Általános", BuildGeneral),
+            ("\uE75B", "Tálca-widgetek", BuildTaskbar),
+            ("\uE8D6", "Média", BuildMedia),
+            ("\uE765", "Billentyűjelző", BuildKeys),
+            ("\uE767", "Hang", BuildAudio),
+            ("\uE946", "Névjegy és napló", BuildAbout),
+        ];
+
+        // Left: app name and the page list.
+        var appName = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(16, 14, 16, 18) };
+        appName.Children.Add(new Image
+        {
+            Source = Icon, Width = 20, Height = 20, Margin = new Thickness(0, 0, 10, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        appName.Children.Add(Text("Pulse", 14, FontWeights.SemiBold));
+        foreach (var (glyph, title, _) in _pages)
+        {
+            var item = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(4, 2, 4, 2) };
+            item.Children.Add(new TextBlock
+            {
+                Text = glyph, FontFamily = new FontFamily(IconFont), FontSize = 16,
+                Margin = new Thickness(0, 0, 14, 0), VerticalAlignment = VerticalAlignment.Center,
+            });
+            item.Children.Add(new TextBlock { Text = title, FontSize = 14, VerticalAlignment = VerticalAlignment.Center });
+            _nav.Items.Add(new ListBoxItem { Content = item, Padding = new Thickness(10, 7, 10, 7) });
+        }
+        _nav.Background = Brushes.Transparent;
+        _nav.BorderThickness = new Thickness(0);
+        _nav.Margin = new Thickness(8, 0, 8, 8);
+        _nav.SelectionChanged += (_, _) => ShowPage();
+        var left = new DockPanel();
+        DockPanel.SetDock(appName, Dock.Top);
+        left.Children.Add(appName);
+        left.Children.Add(_nav);
+
+        // Right: page title and content.
+        _scroll = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = new Border { Padding = new Thickness(28, 20, 32, 28), MaxWidth = 900, Child = _page, HorizontalAlignment = HorizontalAlignment.Stretch },
+        };
+
+        var root = new Grid();
+        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(260) });
+        root.ColumnDefinitions.Add(new ColumnDefinition());
+        root.Children.Add(left);
+        Grid.SetColumn(_scroll, 1);
+        root.Children.Add(_scroll);
+        Content = root;
+
+        _services.Store.Changed += OnStoreChanged;
+        Closed += (_, _) =>
+        {
+            _services.Store.Changed -= OnStoreChanged;
+            _services.SuspendHotkeys(false);
+        };
+        _nav.SelectedIndex = 0;
+    }
+
+    /// <summary>Opens the given page (index into the page list).</summary>
+    public void ShowPage(int index)
+    {
+        if (index >= 0 && index < _pages.Count) _nav.SelectedIndex = index;
+    }
+
+    private void ShowPage()
+    {
+        int index = Math.Max(0, _nav.SelectedIndex);
+        var (_, title, build) = _pages[index];
+        var page = new StackPanel();
+        var header = Text(title, 28, FontWeights.SemiBold);
+        header.Margin = new Thickness(0, 0, 0, 18);
+        page.Children.Add(header);
+        try { page.Children.Add(build()); }
+        catch (Exception ex)
+        {
+            Log.Error($"Settings page '{title}' failed", ex);
+            page.Children.Add(Note($"Ez az oldal nem töltődött be: {ex.Message}", critical: true));
+        }
+        _page.Content = page;
+        _scroll.ScrollToTop();
+    }
+
+    /// <summary>A change from elsewhere (control pipe): show it, unless it came from this window.</summary>
+    private void OnStoreChanged(PulseSettings old, PulseSettings now)
+    {
+        if (_changing) return;
+        Dispatcher.BeginInvoke(() => ShowPage());
+    }
+
+    private void Change(Func<PulseSettings, PulseSettings> change)
+    {
+        _changing = true;
+        try { _services.Store.Update(change); }
+        catch (Exception ex) { Log.Error("Settings: change failed", ex); }
+        finally { _changing = false; }
+    }
+
+    private PulseSettings Current => _services.Store.Current;
+
+    // ---- pages ---------------------------------------------------------------------------
+
+    private UIElement BuildGeneral()
+    {
+        var panel = new StackPanel();
+
+        var autostart = Autostart.Read();
+        bool here = autostart.Enabled && !autostart.PointsElsewhere;
+        var startSwitch = Switch(here, on =>
+        {
+            try
+            {
+                if (on) Autostart.Enable();
+                else Autostart.Disable();
+            }
+            catch (Exception ex)
+            {
+                Log.Error("Autostart: change failed", ex);
+                MessageBox.Show(this, $"Nem sikerült módosítani: {ex.Message}", "Pulse", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            ShowPage();
+        });
+        string? startNote = autostart switch
+        {
+            { DisabledInTaskManager: true } => "A Feladatkezelő „Indítási alkalmazások” listájában ki van kapcsolva. Itt bekapcsolva újra engedélyezed.",
+            { PointsElsewhere: true, Path: { } other } => $"Most egy másik Pulse indul a Windows-zal:\n{other}\nBekapcsolva ez a példány indul helyette.",
+            _ => null,
+        };
+        panel.Children.Add(Card("\uE7E8", "Indítás a Windows-zal", "A Pulse bejelentkezéskor magától elindul.", startSwitch, startNote));
+
+        panel.Children.Add(Group("Rendszerfigyelés"));
+        panel.Children.Add(Card("\uE9D9", "Frissítés gyakorisága", "Milyen sűrűn mérje a Pulse a processzort, a memóriát, a hálózatot és a többit. Nyitott panel mellett mindig másodpercenként.",
+            Choice([(1, "Másodpercenként"), (2, "2 másodpercenként"), (5, "5 másodpercenként")], Current.SensorIntervalSeconds,
+                v => Change(s => s with { SensorIntervalSeconds = v }))));
+        panel.Children.Add(Card("\uE950", "Processzorterhelés", "A Feladatkezelő a „kihasználtságot” mutatja (frekvenciával súlyozva); a „processzoridő” a régi, idő alapú érték.",
+            Choice([("utility", "Kihasználtság (mint a Feladatkezelő)"), ("time", "Processzoridő")], Current.CpuMetric,
+                v => Change(s => s with { CpuMetric = v }))));
+        return panel;
+    }
+
+    private UIElement BuildTaskbar()
+    {
+        var panel = new StackPanel();
+        panel.Children.Add(Note("A „bal oldal” a tálca ikonjai elé, a „jobb oldal” mögéjük, a tálcasarok mellé kerül. " +
+                                "Ha szűkös a hely, előbb a hang-, aztán a rendszer-, végül a médiawidget megy kisebbre."));
+
+        panel.Children.Add(WidgetCard("\uE9D9", "Rendszer", "Processzor, videókártya, memória és hálózat.",
+            s => s.SystemWidget, (s, w) => s with { SystemWidget = w }));
+        panel.Children.Add(WidgetCard("\uE8D6", "Média", "Az éppen szóló zene vagy videó, vezérlőgombokkal.",
+            s => s.MediaWidget, (s, w) => s with { MediaWidget = w }));
+        panel.Children.Add(WidgetCard("\uE767", "Hang", "A hangkimenet és a mikrofon, gyors váltással.",
+            s => s.AudioWidget, (s, w) => s with { AudioWidget = w }));
+
+        panel.Children.Add(Group("Monitorok"));
+        var names = MonitorNames.Read();
+        var disabled = Current.DisabledMonitors;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var status in _services.Taskbars().OrderBy(t => t.Info.MonitorBounds.Left))
+        {
+            var info = status.Info;
+            if (!seen.Add(info.MonitorName)) continue;
+            string title = names.TryGetValue(info.MonitorName, out var friendly) ? friendly : info.MonitorName;
+            string detail = $"{info.MonitorName} · {info.MonitorBounds.Width} × {info.MonitorBounds.Height} · {info.ScalePercent}%" +
+                            (info.IsPrimary ? " · fő kijelző" : "");
+            panel.Children.Add(MonitorCard(info.MonitorName, title, detail, !disabled.Contains(info.MonitorName, StringComparer.OrdinalIgnoreCase)));
+        }
+        foreach (var name in disabled.Where(d => !seen.Contains(d)))
+            panel.Children.Add(MonitorCard(name, name, "Most nincs csatlakoztatva.", on: false));
+        if (seen.Count == 0) panel.Children.Add(Note("Most egy tálcát sem talál a Pulse."));
+        return panel;
+    }
+
+    private UIElement BuildMedia()
+    {
+        var panel = new StackPanel();
+        panel.Children.Add(Card("\uE9E9", "Hangvizualizáció", "Mozgó sávok a médiawidgeten, amíg szól valami.",
+            Switch(Current.Visualizer, on => Change(s => s with { Visualizer = on }))));
+        panel.Children.Add(Card("\uE790", "A sávok színe", null,
+            Choice([(AccentSource.Cover, "Az albumborítóból"), (AccentSource.Windows, "A Windows kiemelőszíne")], Current.VisualizerColor,
+                v => Change(s => s with { VisualizerColor = v }))));
+        return panel;
+    }
+
+    private UIElement BuildKeys()
+    {
+        var panel = new StackPanel();
+        var k = Current.LockKeys;
+        panel.Children.Add(Card("\uE765", "Billentyűjelző", "Rövid jelzés a képernyő alján, ha a Caps Lock, a Num Lock, a Scroll Lock vagy az Insert állapota változik.",
+            Switch(k.Enabled, on => Change(s => s with { LockKeys = s.LockKeys with { Enabled = on } }))));
+
+        var keys = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
+        keys.Children.Add(Check("Caps Lock", k.CapsLock, on => Change(s => s with { LockKeys = s.LockKeys with { CapsLock = on } })));
+        keys.Children.Add(Check("Num Lock", k.NumLock, on => Change(s => s with { LockKeys = s.LockKeys with { NumLock = on } })));
+        keys.Children.Add(Check("Scroll Lock", k.ScrollLock, on => Change(s => s with { LockKeys = s.LockKeys with { ScrollLock = on } })));
+        keys.Children.Add(Check("Insert", k.Insert, on => Change(s => s with { LockKeys = s.LockKeys with { Insert = on } })));
+        keys.IsEnabled = k.Enabled;
+        panel.Children.Add(Card(null, "Melyik billentyűknél", null, null, below: keys));
+
+        var duration = Choice([(1000, "1 másodperc"), (1500, "1,5 másodperc"), (2000, "2 másodperc"), (3000, "3 másodperc"), (5000, "5 másodperc")],
+            NearestDuration(k.DurationMs), v => Change(s => s with { LockKeys = s.LockKeys with { DurationMs = v } }));
+        duration.IsEnabled = k.Enabled;
+        panel.Children.Add(Card("\uE916", "Meddig látszik", "A mikrofon jelzésére is vonatkozik.", duration));
+
+        var preview = Button("Kipróbálás", () => _services.PreviewLockKey(LockKey.CapsLock));
+        panel.Children.Add(Card("\uE7B3", "Előnézet", "Megmutatja a jelzést a Caps Lock mostani állapotával.", preview));
+        return panel;
+    }
+
+    private UIElement BuildAudio()
+    {
+        var panel = new StackPanel();
+        var a = Current.Audio;
+
+        // Microphone hotkey: click the box, press the keys.
+        var problem = Note("", critical: true);
+        var box = HotkeyBox(a.MicMuteHotkey, problem);
+        var clear = Button("Törlés", () =>
+        {
+            Change(s => s with { Audio = s.Audio with { MicMuteHotkey = "" } });
+            ShowPage();
+        });
+        clear.Margin = new Thickness(8, 0, 0, 0);
+        var hotkeyRow = new StackPanel { Orientation = Orientation.Horizontal };
+        hotkeyRow.Children.Add(box);
+        hotkeyRow.Children.Add(clear);
+        ShowHotkeyProblem(problem, a.MicMuteHotkey);
+        panel.Children.Add(Card("\uE720", "Mikrofon némítása gyorsbillentyűvel",
+            "Bárhol működik, a hívásokban is. Kattints a mezőbe, és nyomd le az új kombinációt; Esc: mégse.", hotkeyRow, below: problem));
+
+        panel.Children.Add(Card("\uE7F4", "Jelzés némításkor", "Rövid jelzés a képernyő alján, hogy a mikrofon némítva vagy bekapcsolva.",
+            Switch(a.MicMuteIndicator, on => Change(s => s with { Audio = s.Audio with { MicMuteIndicator = on } }))));
+        panel.Children.Add(Card("\uE717", "Hívásokhoz is", "Kimenetváltáskor a hívásokhoz (kommunikációs eszköz) is ezt állítja be.",
+            Switch(a.SwitchCommunications, on => Change(s => s with { Audio = s.Audio with { SwitchCommunications = on } }))));
+
+        panel.Children.Add(Group("Kimenetek a hangpanelen"));
+        var outputs = _services.Audio.Current.Outputs;
+        if (outputs.Count == 0) panel.Children.Add(Note("Most nincs aktív hangkimenet."));
+        foreach (var output in outputs)
+        {
+            bool shown = !a.HiddenOutputs.Contains(output.Id);
+            panel.Children.Add(Card(Pulse.Widgets.Audio.AudioGlyphs.ForKind(output.Kind), output.Name,
+                output.FullName == output.Name ? null : output.FullName,
+                Switch(shown, on => Change(s => s with
+                {
+                    Audio = s.Audio with
+                    {
+                        HiddenOutputs = on
+                            ? s.Audio.HiddenOutputs.Where(id => id != output.Id).ToArray()
+                            : s.Audio.HiddenOutputs.Append(output.Id).Distinct().ToArray(),
+                    },
+                }))));
+        }
+        panel.Children.Add(Note("Csak a most csatlakoztatott eszközök látszanak. Az alapértelmezett kimenet akkor is a listán marad, ha elrejted."));
+        return panel;
+    }
+
+    private UIElement BuildAbout()
+    {
+        var panel = new StackPanel();
+        var version = typeof(SettingsWindow).Assembly.GetName().Version;
+        panel.Children.Add(Card("\uE946", $"Pulse {version}", $"Saját tálcawidget- és rendszerfigyelő alkalmazás.\n{Environment.ProcessPath}", null));
+
+        var folders = new StackPanel { Orientation = Orientation.Horizontal };
+        folders.Children.Add(Button("Naplók megnyitása", _services.OpenLogs));
+        var settingsFolder = Button("Beállítások mappája", () => OpenFolder(Path.GetDirectoryName(_services.Store.FilePath)!));
+        settingsFolder.Margin = new Thickness(8, 0, 0, 0);
+        folders.Children.Add(settingsFolder);
+        panel.Children.Add(Card("\uE8B7", "Fájlok", $"Beállítások: {_services.Store.FilePath}", folders));
+
+        panel.Children.Add(Card("\uEC7A", "Fejlesztői ablak", "Tálcák, elrendezés, mérések élőben.",
+            Button("Megnyitás", _services.ShowDeveloperWindow)));
+        return panel;
+    }
+
+    // ---- building blocks ----------------------------------------------------------------
+
+    private Border WidgetCard(string glyph, string title, string description,
+        Func<PulseSettings, WidgetSettings> get, Func<PulseSettings, WidgetSettings, PulseSettings> set)
+    {
+        var w = get(Current);
+        var side = Choice([(WidgetSide.Left, "Bal oldal"), (WidgetSide.Right, "Jobb oldal")], w.Side,
+            v => Change(s => set(s, get(s) with { Side = v })));
+        side.MinWidth = 130;
+        side.IsEnabled = w.Enabled;
+        var row = new StackPanel { Orientation = Orientation.Horizontal };
+        row.Children.Add(side);
+        var toggle = Switch(w.Enabled, on =>
+        {
+            Change(s => set(s, get(s) with { Enabled = on }));
+            side.IsEnabled = on;
+        });
+        toggle.Margin = new Thickness(16, 0, 0, 0);
+        row.Children.Add(toggle);
+        return Card(glyph, title, description, row);
+    }
+
+    private Border MonitorCard(string name, string title, string detail, bool on) =>
+        Card("\uE7F4", title, detail, Switch(on, enabled => Change(s => s with
+        {
+            DisabledMonitors = enabled
+                ? s.DisabledMonitors.Where(d => !string.Equals(d, name, StringComparison.OrdinalIgnoreCase)).ToArray()
+                : s.DisabledMonitors.Append(name).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
+        })));
+
+    /// <summary>One settings row: icon, title and description on the left, the control on the right.</summary>
+    private static Border Card(string? glyph, string title, string? description, UIElement? control, string? note = null, UIElement? below = null)
+    {
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition());
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        if (glyph is not null)
+        {
+            var icon = new TextBlock
+            {
+                Text = glyph, FontFamily = new FontFamily(IconFont), FontSize = 20,
+                Margin = new Thickness(0, 0, 18, 0), VerticalAlignment = VerticalAlignment.Center,
+            };
+            grid.Children.Add(icon);
+        }
+
+        var texts = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 16, 0) };
+        texts.Children.Add(Text(title, 14, FontWeights.Normal));
+        if (description is not null) texts.Children.Add(Secondary(description));
+        if (note is not null)
+        {
+            var n = Secondary(note);
+            n.SetResourceReference(TextBlock.ForegroundProperty, "SystemFillColorCautionBrush");
+            n.Margin = new Thickness(0, 4, 0, 0);
+            texts.Children.Add(n);
+        }
+        if (below is not null)
+        {
+            if (below is FrameworkElement fe && fe.Margin == default) fe.Margin = new Thickness(0, 6, 0, 0);
+            texts.Children.Add(below);
+        }
+        Grid.SetColumn(texts, 1);
+        grid.Children.Add(texts);
+
+        if (control is not null)
+        {
+            if (control is FrameworkElement c) c.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(control, 2);
+            grid.Children.Add(control);
+        }
+
+        var card = new Border
+        {
+            CornerRadius = new CornerRadius(6),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(18, 14, 18, 14),
+            Margin = new Thickness(0, 0, 0, 4),
+            MinHeight = 68,
+            Child = grid,
+        };
+        card.SetResourceReference(Border.BackgroundProperty, "CardBackgroundFillColorDefaultBrush");
+        card.SetResourceReference(Border.BorderBrushProperty, "CardStrokeColorDefaultBrush");
+        return card;
+    }
+
+    private static TextBlock Group(string text)
+    {
+        var t = Text(text, 14, FontWeights.SemiBold);
+        t.Margin = new Thickness(2, 18, 0, 8);
+        return t;
+    }
+
+    private static TextBlock Text(string text, double size, FontWeight weight)
+    {
+        var t = new TextBlock { Text = text, FontSize = size, FontWeight = weight, TextWrapping = TextWrapping.Wrap };
+        t.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorPrimaryBrush");
+        return t;
+    }
+
+    private static TextBlock Secondary(string text)
+    {
+        var t = new TextBlock { Text = text, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0) };
+        t.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
+        return t;
+    }
+
+    /// <summary>A free-standing explanation (or, critical, a problem) between the cards.</summary>
+    private static TextBlock Note(string text, bool critical = false)
+    {
+        var t = Secondary(text);
+        t.Margin = new Thickness(2, 2, 0, 12);
+        if (critical) t.SetResourceReference(TextBlock.ForegroundProperty, "SystemFillColorCriticalBrush");
+        return t;
+    }
+
+    private static ToggleSwitch Switch(bool on, Action<bool> changed)
+    {
+        var s = new ToggleSwitch { IsOn = on };
+        s.Toggled += changed;
+        return s;
+    }
+
+    private static CheckBox Check(string text, bool on, Action<bool> changed)
+    {
+        var c = new CheckBox { Content = text, IsChecked = on, Margin = new Thickness(0, 0, 24, 0) };
+        c.Click += (_, _) => changed(c.IsChecked == true);
+        return c;
+    }
+
+    private static ComboBox Choice<T>(IReadOnlyList<(T Value, string Text)> items, T current, Action<T> changed)
+    {
+        var combo = new ComboBox { MinWidth = 200 };
+        foreach (var (_, text) in items) combo.Items.Add(text);
+        int index = items.ToList().FindIndex(i => EqualityComparer<T>.Default.Equals(i.Value, current));
+        combo.SelectedIndex = Math.Max(0, index);
+        combo.SelectionChanged += (_, _) =>
+        {
+            if (combo.SelectedIndex >= 0) changed(items[combo.SelectedIndex].Value);
+        };
+        return combo;
+    }
+
+    private static Button Button(string text, Action click)
+    {
+        var b = new Button { Content = text, Padding = new Thickness(14, 5, 14, 6) };
+        b.Click += (_, _) => click();
+        return b;
+    }
+
+    private static int NearestDuration(int ms) =>
+        new[] { 1000, 1500, 2000, 3000, 5000 }.MinBy(d => Math.Abs(d - ms));
+
+    private static void OpenFolder(string folder)
+    {
+        try
+        {
+            Directory.CreateDirectory(folder);
+            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{folder}\"") { UseShellExecute = true });
+        }
+        catch (Exception ex) { Log.Warn($"Could not open {folder}: {ex.Message}"); }
+    }
+
+    // ---- hotkey recording -----------------------------------------------------------------
+
+    private TextBox HotkeyBox(string current, TextBlock problem)
+    {
+        var box = new TextBox
+        {
+            Text = Display(current),
+            IsReadOnly = true,
+            IsReadOnlyCaretVisible = false,
+            MinWidth = 220,
+            Cursor = Cursors.Hand,
+            TextAlignment = TextAlignment.Center,
+        };
+        box.GotKeyboardFocus += (_, _) =>
+        {
+            // While recording, the current hotkey must not fire (and steal the key press).
+            _services.SuspendHotkeys(true);
+            box.Text = "Nyomd le a kombinációt…";
+        };
+        box.LostKeyboardFocus += (_, _) =>
+        {
+            _services.SuspendHotkeys(false);
+            box.Text = Display(Current.Audio.MicMuteHotkey);
+            ShowHotkeyProblem(problem, Current.Audio.MicMuteHotkey);
+        };
+        box.PreviewKeyDown += (_, e) =>
+        {
+            var key = e.Key == Key.System ? e.SystemKey : e.Key;
+            var mods = Modifiers();
+            if (key == Key.Tab && mods is HotkeyModifiers.None or HotkeyModifiers.Shift) return; // keyboard navigation
+            e.Handled = true;
+            if (key == Key.Escape && mods == HotkeyModifiers.None)
+            {
+                Keyboard.ClearFocus();
+                return;
+            }
+            if (key is Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt or Key.LeftShift or Key.RightShift or Key.LWin or Key.RWin)
+            {
+                var held = new[] { (HotkeyModifiers.Ctrl, "Ctrl"), (HotkeyModifiers.Alt, "Alt"), (HotkeyModifiers.Shift, "Shift"), (HotkeyModifiers.Win, "Win") }
+                    .Where(p => mods.HasFlag(p.Item1)).Select(p => p.Item2);
+                box.Text = mods == HotkeyModifiers.None ? "Nyomd le a kombinációt…" : string.Join(" + ", held) + " + …";
+                return;
+            }
+            var hotkey = new Hotkey(mods, KeyInterop.VirtualKeyFromKey(key));
+            if (!hotkey.IsValid)
+            {
+                problem.Text = "Kell mellé Ctrl, Alt, Shift vagy Win (kivéve F13–F24, Pause, Scroll Lock).";
+                return;
+            }
+            if (KeyboardLayouts.AltGrCharacter(hotkey) is { } typed)
+            {
+                problem.Text = $"A Ctrl+Alt egyben AltGr: a {Display(hotkey.ToString())} a(z) „{typed}” karaktert írja be, ezért nem lehet gyorsbillentyű. Tegyél mellé Shiftet, vagy válassz mást.";
+                return;
+            }
+            Change(s => s with { Audio = s.Audio with { MicMuteHotkey = hotkey.ToString() } });
+            problem.Text = "";
+            // Done: leaving the box registers the new hotkey.
+            Keyboard.ClearFocus();
+        };
+        return box;
+    }
+
+    private void ShowHotkeyProblem(TextBlock problem, string hotkey)
+    {
+        string? text = string.IsNullOrWhiteSpace(hotkey) ? null
+            : !Hotkey.TryParse(hotkey, out _) ? $"A „{hotkey}” nem érvényes billentyűkombináció."
+            : _services.MicHotkeyProblem();
+        problem.Text = text ?? "";
+        problem.Visibility = text is null ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private static HotkeyModifiers Modifiers()
+    {
+        var m = HotkeyModifiers.None;
+        var k = Keyboard.Modifiers;
+        if (k.HasFlag(ModifierKeys.Control)) m |= HotkeyModifiers.Ctrl;
+        if (k.HasFlag(ModifierKeys.Alt)) m |= HotkeyModifiers.Alt;
+        if (k.HasFlag(ModifierKeys.Shift)) m |= HotkeyModifiers.Shift;
+        if (k.HasFlag(ModifierKeys.Windows)) m |= HotkeyModifiers.Win;
+        return m;
+    }
+
+    /// <summary>"Ctrl+Alt+Shift+M" → "Ctrl + Alt + Shift + M"; empty → "Nincs".</summary>
+    private static string Display(string hotkey) =>
+        string.IsNullOrWhiteSpace(hotkey) ? "Nincs" : string.Join(" + ", hotkey.Split('+', StringSplitOptions.RemoveEmptyEntries));
+}

@@ -3,15 +3,20 @@ using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
 using Pulse.App.Services;
+using Pulse.App.Settings;
 using Pulse.App.Widgets;
 using Pulse.Core;
 using Pulse.Core.Input;
+using Pulse.Core.Settings;
 using Pulse.Media;
 using Pulse.Media.Audio;
 using Pulse.Sensors;
+using Pulse.Sensors.Providers;
 using Pulse.Taskbar;
+using Pulse.Taskbar.Discovery;
 using Pulse.Taskbar.Hosting;
 using Pulse.Taskbar.Layout;
+using Pulse.Widgets.Audio;
 using Pulse.Widgets.Flyouts;
 using Pulse.Widgets.Media;
 using Pulse.Widgets.Osd;
@@ -20,25 +25,35 @@ using Pulse.Widgets.Taskbar;
 namespace Pulse.App;
 
 /// <summary>
-/// Command line: --dev opens the developer window at start, --spike adds the F0 test widget.
+/// Command line: --dev opens the developer window at start, --spike adds the F0 test widget,
+/// --settings opens the settings window, --hw-render keeps hardware rendering.
 /// </summary>
 public partial class App : Application
 {
     private static readonly TimeSpan PerfLogInterval = TimeSpan.FromMinutes(10);
+    private const string MicMuteHotkey = "mic-mute";
 
     private Mutex? _singleInstance;
+    private SettingsStore? _settings;
     private SensorService? _sensors;
     private TaskbarManager? _manager;
     private SystemEventsWindow? _systemEvents;
     private ControlServer? _control;
     private MediaService? _media;
     private AudioVisualizer? _visualizer;
+    private AudioDevices? _audio;
     private FlyoutController<SystemFlyout>? _systemFlyouts;
     private FlyoutController<MediaFlyout>? _mediaFlyouts;
+    private FlyoutController<AudioFlyout>? _audioFlyouts;
     private LockKeyWatcher? _lockKeys;
-    private LockKeysOsd? _osd;
+    private OsdPresenter? _osd;
+    private HotkeyService? _hotkeys;
+    private TrayIcon? _tray;
+    private SettingsWindow? _settingsWindow;
     private ControlWindow? _devWindow;
     private Timer? _perfTimer;
+    private bool _spike;
+    private readonly string _logDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Pulse", "logs");
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -48,13 +63,15 @@ public partial class App : Application
         _singleInstance = new Mutex(true, @"Local\Pulse.SingleInstance", out bool isFirst);
         if (!isFirst)
         {
-            // Later: forward "open settings" to the running instance.
+            // Started again (Start menu, double click): the running Pulse opens its settings.
+            // We were started by the user, so we may hand it the right to come to the front.
+            ControlServer.AllowAnyForeground();
+            ControlServer.TrySend("settings", TimeSpan.FromSeconds(2));
             Shutdown();
             return;
         }
 
-        var logDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Pulse", "logs");
-        Log.Start(logDir);
+        Log.Start(_logDir);
         Log.Info($"Pulse {typeof(App).Assembly.GetName().Version} starting. pid={Environment.ProcessId} " +
                  $".NET {Environment.Version} os={Environment.OSVersion.Version} args='{string.Join(' ', e.Args)}'");
 
@@ -76,41 +93,226 @@ public partial class App : Application
         // A few small 2D surfaces do not need Direct3D: software rendering keeps the GPU
         // driver's user-mode DLLs (100+ MB on NVIDIA) out of the process. --hw-render restores it.
         if (!HasFlag("--hw-render")) RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
+        _spike = HasFlag("--spike");
+
+        var settings = _settings = new SettingsStore(SettingsStore.DefaultPath);
+        var s = settings.Current;
+        Log.Info($"Settings: {settings.FilePath} ({settings.LoadedFrom})");
 
         var sensors = _sensors = new SensorService();
+        ApplySensors(s);
         var media = _media = new MediaService();
         _visualizer = new AudioVisualizer(media);
-        var systemFlyouts = _systemFlyouts = new FlyoutController<SystemFlyout>(
+        var audio = _audio = new AudioDevices { SwitchCommunications = s.Audio.SwitchCommunications };
+        _systemFlyouts = new FlyoutController<SystemFlyout>(
             () => new SystemFlyout(sensors, ShowDeveloperWindow, () => Shutdown()));
-        var mediaFlyouts = _mediaFlyouts = new FlyoutController<MediaFlyout>(() => new MediaFlyout(media));
+        _mediaFlyouts = new FlyoutController<MediaFlyout>(() => new MediaFlyout(media));
+        _audioFlyouts = new FlyoutController<AudioFlyout>(
+            () => new AudioFlyout(audio, () => settings.Current.Audio.HiddenOutputs, ToggleMicrophone, () => ShowSettings(SettingsWindow.AudioPage)));
 
-        var modules = new List<ModuleDefinition>
-        {
-            // Clicks arrive on the taskbar UI thread; the flyouts live on the main UI thread.
-            SystemWidget.Definition(sensors, activation => Dispatcher.BeginInvoke(() => systemFlyouts.Toggle(activation))),
-            MediaWidget.Definition(media, _visualizer, activation => Dispatcher.BeginInvoke(() => mediaFlyouts.Toggle(activation))),
-        };
-        if (HasFlag("--spike")) modules.Add(SpikeWidget.Definition);
-
-        _manager = new TaskbarManager(modules);
+        _manager = new TaskbarManager(ModulesFor);
         _systemEvents = new SystemEventsWindow(_manager);
-        // Caps / Num / Scroll Lock and Insert indicator (FluentFlyout's "lock keys").
-        var osd = _osd = new LockKeysOsd();
-        _lockKeys = new LockKeyWatcher();
-        _lockKeys.Toggled += (key, on) => Log.Debug("Lock keys: " + osd.Show(key, on));
 
-        _control = new ControlServer(_manager, sensors, media, _visualizer, _lockKeys, ShowFlyoutOnTaskbar, HideFlyouts, ShowLockKey);
+        // Caps / Num / Scroll Lock and Insert indicator (FluentFlyout's "lock keys"), microphone indicator.
+        // Optional features must not take the rest of the start-up down with them.
+        _osd = new OsdPresenter();
+        Safely("lock keys", () => ApplyLockKeys(s));
+        Safely("hotkeys", () =>
+        {
+            _hotkeys = new HotkeyService();
+            ApplyHotkeys(s);
+        });
+
+        settings.Changed += (old, now) =>
+        {
+            if (Dispatcher.CheckAccess()) ApplySettings(old, now);
+            else Dispatcher.BeginInvoke(() => ApplySettings(old, now));
+        };
+
+        _control = new ControlServer(_manager, sensors, media, _visualizer, audio, settings, new ControlHooks(
+            ShowFlyout: ShowFlyoutOnTaskbar,
+            HideFlyouts: HideFlyouts,
+            ShowLockKey: ShowLockKey,
+            DescribeKeys: () => _lockKeys?.Describe() ?? "lock keys: off (settings)",
+            DescribeHotkeys: () => _hotkeys?.Describe() ?? "",
+            ToggleMicrophone: ToggleMicrophone,
+            ShowMicrophone: ShowMicrophoneIndicator,
+            ShowSettings: page => ShowSettings(page)));
         _control.Start();
 
+        Safely("tray icon", () => _tray = new TrayIcon("Pulse", ShowSettings,
+        [
+            new TrayCommand("Beállítások", ShowSettings, IsDefault: true),
+            new TrayCommand("Naplók megnyitása", OpenLogs),
+            new TrayCommand("Fejlesztői ablak", ShowDeveloperWindow),
+            null,
+            new TrayCommand("Kilépés", () => Shutdown()),
+        ]));
+
         if (HasFlag("--dev")) ShowDeveloperWindow();
+        if (HasFlag("--settings")) ShowSettings();
 
         _sensors.Start();
         // The session manager is requested off the UI thread: its events come on the thread pool anyway.
         _ = Task.Run(media.StartAsync);
         _visualizer.Start();
+        audio.Start();
         _manager.Start();
 
         _perfTimer = new Timer(_ => Log.Info("Perf: " + PerfInfo.Describe()), null, PerfLogInterval, PerfLogInterval);
+    }
+
+    // ---- settings -----------------------------------------------------------------------
+
+    /// <summary>The widgets of one taskbar (watcher thread): which ones, on which side, which monitors.</summary>
+    private IReadOnlyList<ModuleDefinition> ModulesFor(TaskbarInfo info)
+    {
+        var s = _settings!.Current;
+        if (s.DisabledMonitors.Contains(info.MonitorName, StringComparer.OrdinalIgnoreCase)) return [];
+
+        var modules = new List<ModuleDefinition>();
+        // Clicks arrive on the taskbar UI thread; the flyouts live on the main UI thread.
+        if (s.SystemWidget.Enabled)
+            modules.Add(Placed(SystemWidget.Definition(_sensors!, a => Dispatcher.BeginInvoke(() => _systemFlyouts!.Toggle(a))), s.SystemWidget));
+        if (s.MediaWidget.Enabled)
+            modules.Add(Placed(MediaWidget.Definition(_media!, _visualizer!, a => Dispatcher.BeginInvoke(() => _mediaFlyouts!.Toggle(a)),
+                new MediaWidgetOptions(s.Visualizer, s.VisualizerColor == AccentSource.Cover)), s.MediaWidget));
+        if (s.AudioWidget.Enabled)
+            modules.Add(Placed(AudioWidget.Definition(_audio!, a => Dispatcher.BeginInvoke(() => _audioFlyouts!.Toggle(a)),
+                () => Dispatcher.BeginInvoke(ToggleMicrophone)), s.AudioWidget));
+        if (_spike) modules.Add(SpikeWidget.Definition);
+        return modules;
+    }
+
+    private static ModuleDefinition Placed(ModuleDefinition module, WidgetSettings widget) => module with
+    {
+        Request = module.Request with { PreferredZone = widget.Side == WidgetSide.Left ? ZoneKind.BeforeIcons : ZoneKind.AfterIcons },
+    };
+
+    /// <summary>Main UI thread, after every change (settings window or control pipe).</summary>
+    private void ApplySettings(PulseSettings old, PulseSettings now)
+    {
+        Log.Info("Settings changed");
+        if (now.AffectsTaskbar(old)) _manager?.Configure(ModulesFor, "settings changed");
+        ApplySensors(now);
+        if (_audio is not null) _audio.SwitchCommunications = now.Audio.SwitchCommunications;
+        if (now.LockKeys != old.LockKeys) Safely("lock keys", () => ApplyLockKeys(now));
+        if (now.Audio.MicMuteHotkey != old.Audio.MicMuteHotkey) Safely("hotkeys", () => ApplyHotkeys(now));
+    }
+
+    private static void Safely(string what, Action action)
+    {
+        try { action(); }
+        catch (Exception ex) { Log.Error($"Could not set up {what}", ex); }
+    }
+
+    private void ApplySensors(PulseSettings s)
+    {
+        if (_sensors is null) return;
+        _sensors.Interval = TimeSpan.FromSeconds(s.SensorIntervalSeconds);
+        _sensors.CpuMetric = s.CpuMetric == "time" ? CpuMetric.Time : CpuMetric.Utility;
+    }
+
+    private void ApplyLockKeys(PulseSettings s)
+    {
+        if (_osd is not null) _osd.Duration = TimeSpan.FromMilliseconds(s.LockKeys.DurationMs);
+        // Without the indicator nothing listens to the keyboard at all.
+        if (s.LockKeys.Enabled && _lockKeys is null)
+        {
+            _lockKeys = new LockKeyWatcher();
+            _lockKeys.Toggled += OnLockKey;
+        }
+        else if (!s.LockKeys.Enabled && _lockKeys is not null)
+        {
+            _lockKeys.Dispose();
+            _lockKeys = null;
+            Log.Info("Lock keys: indicator turned off");
+        }
+    }
+
+    private void OnLockKey(LockKey key, bool on)
+    {
+        var s = _settings?.Current.LockKeys;
+        bool wanted = s is not null && key switch
+        {
+            LockKey.CapsLock => s.CapsLock,
+            LockKey.NumLock => s.NumLock,
+            LockKey.ScrollLock => s.ScrollLock,
+            LockKey.Insert => s.Insert,
+            _ => false,
+        };
+        if (wanted && _osd is not null) Log.Debug("Lock keys: " + _osd.Show(OsdContent.ForLockKey(key, on)));
+    }
+
+    private void ApplyHotkeys(PulseSettings s)
+    {
+        if (_hotkeys is null) return;
+        string text = s.Audio.MicMuteHotkey;
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            _hotkeys.Set(MicMuteHotkey, null, ToggleMicrophone);
+            return;
+        }
+        if (!Hotkey.TryParse(text, out var key))
+        {
+            Log.Warn($"Settings: microphone hotkey '{text}' is not valid; none registered");
+            _hotkeys.Set(MicMuteHotkey, null, ToggleMicrophone);
+            return;
+        }
+        _hotkeys.Set(MicMuteHotkey, key, ToggleMicrophone);
+    }
+
+    // ---- actions ------------------------------------------------------------------------
+
+    /// <summary>Hotkey, widget or panel: mute / unmute the default microphone and say so on screen.</summary>
+    private void ToggleMicrophone()
+    {
+        _audio?.ToggleInputMute(mic => Dispatcher.BeginInvoke(() =>
+        {
+            if (mic is null)
+            {
+                Log.Info("Microphone: none to toggle");
+                return;
+            }
+            if (_settings?.Current.Audio.MicMuteIndicator == true && _osd is not null)
+                Log.Debug("Microphone indicator: " + _osd.Show(OsdContent.ForMicrophone(mic.Muted)));
+        }));
+    }
+
+    private void ShowSettings() => ShowSettings(-1);
+
+    /// <param name="page">Page to open (0 = General); -1 keeps the current one.</param>
+    private void ShowSettings(int page)
+    {
+        if (_settings is null || _audio is null || _manager is null) return;
+        if (_settingsWindow is { IsLoaded: true })
+        {
+            if (_settingsWindow.WindowState == WindowState.Minimized) _settingsWindow.WindowState = WindowState.Normal;
+            _settingsWindow.ShowPage(page);
+            _settingsWindow.Activate();
+            return;
+        }
+        var manager = _manager;
+        _settingsWindow = new SettingsWindow(new SettingsServices(
+            Store: _settings,
+            Audio: _audio,
+            Taskbars: () => manager.Status,
+            SuspendHotkeys: suspend => _hotkeys?.Suspend(suspend),
+            MicHotkeyProblem: () => _hotkeys?.Problem(MicMuteHotkey),
+            PreviewLockKey: key => Log.Debug("Lock keys preview: " + ShowLockKey(key, null)),
+            OpenLogs: OpenLogs,
+            ShowDeveloperWindow: ShowDeveloperWindow));
+        _settingsWindow.Closed += (_, _) => _settingsWindow = null;
+        _settingsWindow.ShowPage(page);
+        _settingsWindow.Show();
+        _settingsWindow.Activate();
+        Log.Info("Settings window opened");
+    }
+
+    private void OpenLogs()
+    {
+        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", $"\"{_logDir}\"") { UseShellExecute = true }); }
+        catch (Exception ex) { Log.Warn($"Could not open the log folder: {ex.Message}"); }
     }
 
     private void ShowDeveloperWindow()
@@ -130,19 +332,33 @@ public partial class App : Application
     /// <summary>Control pipe: open a flyout as if widget <paramref name="id"/> on taskbar #index was clicked.</summary>
     private string ShowFlyoutOnTaskbar(string id, int index)
     {
-        if (_manager is null || _systemFlyouts is null || _mediaFlyouts is null) return "not running";
+        if (_manager is null) return "not running";
         var status = _manager.Status.FirstOrDefault(s => s.Index == index);
         var placement = status?.Layout?.Placements.FirstOrDefault(p => p.Id == id);
         if (status is null || placement is null || placement.Rect.Width <= 0)
             return $"no visible {id} widget on taskbar #{index}";
-        Action<RectPx, TaskbarEdge> show = id == MediaWidget.Request.Id ? _mediaFlyouts.ShowAt : _systemFlyouts.ShowAt;
+        Action<RectPx, TaskbarEdge>? show = id switch
+        {
+            "media" => _mediaFlyouts!.ShowAt,
+            "audio" => _audioFlyouts!.ShowAt,
+            "system" => _systemFlyouts!.ShowAt,
+            _ => null,
+        };
+        if (show is null) return $"{id} has no flyout";
         show(placement.Rect, status.Info.Edge);
         return $"{id} flyout opened next to {placement.Rect} on {status.Info.MonitorName}";
     }
 
     /// <summary>Control pipe: show the indicator for a key with its current state (no key press needed),
     /// optionally on the monitor of taskbar #index instead of the foreground window's.</summary>
-    private string ShowLockKey(LockKey key, int? taskbar)
+    private string ShowLockKey(LockKey key, int? taskbar) =>
+        ShowIndicator(OsdContent.ForLockKey(key, LockKeys.IsOn(key)), taskbar);
+
+    /// <summary>Control pipe: the microphone indicator with the current state (nothing is toggled).</summary>
+    private string ShowMicrophoneIndicator(int? taskbar) =>
+        _audio?.Current.Input is { } mic ? ShowIndicator(OsdContent.ForMicrophone(mic.Muted), taskbar) : "no microphone";
+
+    private string ShowIndicator(OsdContent content, int? taskbar)
     {
         if (_osd is null || _manager is null) return "not running";
         RectPx? monitor = null;
@@ -151,24 +367,28 @@ public partial class App : Application
             if (_manager.Status.FirstOrDefault(s => s.Index == index) is not { } status) return $"no taskbar #{index}";
             monitor = status.Info.MonitorBounds;
         }
-        return _osd.Show(key, LockKeys.IsOn(key), monitor);
+        return _osd.Show(content, monitor);
     }
 
     private void HideFlyouts()
     {
         _systemFlyouts?.Hide();
         _mediaFlyouts?.Hide();
+        _audioFlyouts?.Hide();
     }
 
     protected override void OnExit(ExitEventArgs e)
     {
         Log.Info("Pulse shutting down");
         _perfTimer?.Dispose();
+        _tray?.Dispose();
         _control?.Dispose();
+        _hotkeys?.Dispose();
         _systemEvents?.Dispose();
         _manager?.Dispose();
         _lockKeys?.Dispose();
         _osd?.Hide();
+        _audio?.Dispose();
         _visualizer?.Dispose();
         _media?.Dispose();
         _sensors?.Dispose();

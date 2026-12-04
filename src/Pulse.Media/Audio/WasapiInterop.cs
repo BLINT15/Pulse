@@ -23,12 +23,13 @@ internal struct PropertyKey
     }
 }
 
-/// <summary>PROPVARIANT, only far enough to read a VT_LPWSTR (24 bytes on x64).</summary>
+/// <summary>PROPVARIANT, only far enough to read VT_LPWSTR and VT_UI4 (24 bytes on x64).</summary>
 [StructLayout(LayoutKind.Explicit, Size = 24)]
 internal struct PropVariant
 {
     [FieldOffset(0)] public ushort VarType;
     [FieldOffset(8)] public nint Pointer;
+    [FieldOffset(8)] public uint UInt32;
 }
 
 [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
@@ -37,7 +38,7 @@ internal class MMDeviceEnumeratorComObject;
 [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 internal interface IMMDeviceEnumerator
 {
-    void EnumAudioEndpoints(EDataFlow dataFlow, uint stateMask, out nint devices);
+    void EnumAudioEndpoints(EDataFlow dataFlow, uint stateMask, out IMMDeviceCollection devices);
 
     [PreserveSig]
     int GetDefaultAudioEndpoint(EDataFlow dataFlow, ERole role, out IMMDevice device);
@@ -165,25 +166,35 @@ internal static class Wasapi
         _ => $"0x{hresult:X8}",
     };
 
-    public static string FriendlyName(IMMDevice device)
+    public static readonly PropertyKey PKEY_Device_DeviceDesc =
+        new(new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0"), 2);
+
+    public static readonly PropertyKey PKEY_DeviceInterface_FriendlyName =
+        new(new Guid("B3F8FA53-0004-438E-9003-51A46E139BFC"), 6);
+
+    public static readonly PropertyKey PKEY_AudioEndpoint_FormFactor =
+        new(new Guid("1DA5D803-D492-4EDD-8C23-E0C0FFEE7F0E"), 0);
+
+    public static string FriendlyName(IMMDevice device) => ReadString(device, PKEY_Device_FriendlyName) ?? "?";
+
+    /// <summary>Reads a string property; null when missing or unreadable.</summary>
+    public static string? ReadString(IMMDevice device, PropertyKey key) =>
+        ReadProperty(device, key, v => v.VarType == 31 /* VT_LPWSTR */ && v.Pointer != 0 ? Marshal.PtrToStringUni(v.Pointer) : null);
+
+    /// <summary>Reads a VT_UI4 property; null when missing or unreadable.</summary>
+    public static uint? ReadUInt32(IMMDevice device, PropertyKey key) =>
+        ReadProperty(device, key, v => v.VarType == 19 /* VT_UI4 */ ? v.UInt32 : (uint?)null);
+
+    private static T? ReadProperty<T>(IMMDevice device, PropertyKey key, Func<PropVariant, T?> read)
     {
         try
         {
             device.OpenPropertyStore(STGM_READ, out var store);
             try
             {
-                var key = PKEY_Device_FriendlyName;
                 store.GetValue(ref key, out var value);
-                try
-                {
-                    return value.VarType == 31 /* VT_LPWSTR */ && value.Pointer != 0
-                        ? Marshal.PtrToStringUni(value.Pointer) ?? "?"
-                        : "?";
-                }
-                finally
-                {
-                    PropVariantClear(ref value);
-                }
+                try { return read(value); }
+                finally { PropVariantClear(ref value); }
             }
             finally
             {
@@ -192,7 +203,7 @@ internal static class Wasapi
         }
         catch
         {
-            return "?";
+            return default;
         }
     }
 

@@ -12,6 +12,11 @@ using Pulse.Widgets.Theme;
 
 namespace Pulse.Widgets.Media;
 
+/// <summary>Settings of the media widget.</summary>
+/// <param name="Visualizer">Show the spectrum bars while something plays.</param>
+/// <param name="CoverAccent">Color the bars from the cover art (otherwise the Windows accent color).</param>
+public sealed record MediaWidgetOptions(bool Visualizer = true, bool CoverAccent = true);
+
 /// <summary>
 /// Now playing on the taskbar: cover, title / artist, previous / play-pause / next and the
 /// spectrum bars. Lives on the taskbar UI thread; media changes and visualizer frames are
@@ -31,6 +36,7 @@ public sealed class MediaWidget : IWidgetView, IDisposable
     private readonly MediaService _media;
     private readonly AudioVisualizer _visualizer;
     private readonly Action<WidgetActivation> _onActivate;
+    private readonly MediaWidgetOptions _options;
     private readonly Dispatcher _dispatcher;
     private readonly Border _root;
     private readonly MediaStrip _strip;
@@ -44,15 +50,16 @@ public sealed class MediaWidget : IWidgetView, IDisposable
     private int _frameScheduled;
     private Color? _accentFor;
 
-    private MediaWidget(WidgetContext context, MediaService media, AudioVisualizer visualizer, Action<WidgetActivation> onActivate)
+    private MediaWidget(WidgetContext context, MediaService media, AudioVisualizer visualizer, Action<WidgetActivation> onActivate, MediaWidgetOptions options)
     {
         _context = context;
         _media = media;
         _visualizer = visualizer;
         _onActivate = onActivate;
+        _options = options;
         _dispatcher = Dispatcher.CurrentDispatcher;
 
-        _strip = new MediaStrip { Palette = Palette.ForTaskbar() };
+        _strip = new MediaStrip { Palette = Palette.ForTaskbar(), ShowVisualizer = options.Visualizer };
         _bars = new AudioBars
         {
             HorizontalAlignment = HorizontalAlignment.Left,
@@ -98,8 +105,9 @@ public sealed class MediaWidget : IWidgetView, IDisposable
         Render(_media.Current);
     }
 
-    public static ModuleDefinition Definition(MediaService media, AudioVisualizer visualizer, Action<WidgetActivation> onActivate) =>
-        new(Request, ctx => new MediaWidget(ctx, media, visualizer, onActivate));
+    public static ModuleDefinition Definition(MediaService media, AudioVisualizer visualizer, Action<WidgetActivation> onActivate,
+        MediaWidgetOptions? options = null) =>
+        new(Request, ctx => new MediaWidget(ctx, media, visualizer, onActivate, options ?? new()));
 
     public FrameworkElement Element => _root;
 
@@ -174,7 +182,7 @@ public sealed class MediaWidget : IWidgetView, IDisposable
 
     private void UpdateAccent(MediaSnapshot? m)
     {
-        var accent = m?.Accent;
+        var accent = _options.CoverAccent ? m?.Accent : SystemAccent.Color();
         if (accent == _accentFor && _bars.Fill is not null && accent is not null) return;
         _accentFor = accent;
         if (accent is { } c)
@@ -203,7 +211,7 @@ public sealed class MediaWidget : IWidgetView, IDisposable
     /// <summary>Visualizer frames are only needed while the bars can be seen.</summary>
     private void UpdateFrameDemand()
     {
-        bool want = _state?.Level == SizeLevel.Full && _strip.Media is not null;
+        bool want = _options.Visualizer && _state?.Level == SizeLevel.Full && _strip.Media is not null;
         if (want && _frameDemand is null) _frameDemand = _visualizer.RequestFrames();
         else if (!want && _frameDemand is not null)
         {

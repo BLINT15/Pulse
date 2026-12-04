@@ -250,3 +250,36 @@ public class AccentAndNameTests
         Assert.Equal(TimeSpan.FromSeconds(30), (s with { State = PlaybackState.Paused }).PositionAt(at.AddSeconds(10)));
     }
 }
+
+public class EndpointNameTests
+{
+    [Theory]
+    // Real names from this machine's MMDevices registry.
+    [InlineData("Q70A", "NVIDIA High Definition Audio", "Q70A")]
+    [InlineData("Speakers", "Steam Streaming Speakers", "Steam Streaming Speakers")]
+    [InlineData("Microphone", "HyperX QuadCast 2", "HyperX QuadCast 2")]
+    // Typical Bluetooth and USB headsets.
+    [InlineData("Headphones", "AirPods Pro Stereo", "AirPods Pro")]
+    [InlineData("Headset", "AirPods Pro Hands-Free AG Audio", "AirPods Pro")]
+    [InlineData("Speakers", "Audeze Maxwell", "Audeze Maxwell")]
+    [InlineData("Hangszórók", "Realtek(R) Audio", "Realtek(R) Audio")]
+    public void Short_names(string desc, string iface, string expected) =>
+        Assert.Equal(expected, EndpointNames.Short(desc, iface, $"{desc} ({iface})"));
+
+    [Fact]
+    public void Falls_back_to_the_friendly_name()
+    {
+        Assert.Equal("Speakers (X)", EndpointNames.Short("Speakers", null, "Speakers (X)"));
+        Assert.Equal("Speakers", EndpointNames.Short("Speakers", null, null));
+        Assert.Equal("?", EndpointNames.Short(null, null, null));
+    }
+
+    [Theory]
+    [InlineData(9u, EndpointKind.Display)]
+    [InlineData(1u, EndpointKind.Speakers)]
+    [InlineData(3u, EndpointKind.Headphones)]
+    [InlineData(5u, EndpointKind.Headset)]
+    [InlineData(4u, EndpointKind.Microphone)]
+    [InlineData(10u, EndpointKind.Other)]
+    public void Kinds(uint formFactor, EndpointKind kind) => Assert.Equal(kind, EndpointNames.Kind(formFactor));
+}

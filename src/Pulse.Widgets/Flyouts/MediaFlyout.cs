@@ -13,10 +13,10 @@ public sealed class MediaFlyout : FlyoutWindow
     public const double FlyoutWidth = 360;
     private const double CoverSize = 112;
 
-    private const string GlyphPrevious = "";
-    private const string GlyphNext = "";
-    private const string GlyphPlay = "";
-    private const string GlyphPause = "";
+    private const string GlyphPrevious = "\uE892";
+    private const string GlyphNext = "\uE893";
+    private const string GlyphPlay = "\uE768";
+    private const string GlyphPause = "\uE769";
 
     private readonly MediaService _media;
     private readonly DispatcherTimer _clock;

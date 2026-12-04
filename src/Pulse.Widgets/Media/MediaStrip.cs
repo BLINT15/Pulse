@@ -71,10 +71,10 @@ internal readonly record struct MediaLayout(Rect Cover, Rect Text, Rect Visualiz
 /// </summary>
 internal sealed class MediaStrip : FrameworkElement
 {
-    private const string GlyphPrevious = "";
-    private const string GlyphNext = "";
-    private const string GlyphPlay = "";
-    private const string GlyphPause = "";
+    private const string GlyphPrevious = "\uE892";
+    private const string GlyphNext = "\uE893";
+    private const string GlyphPlay = "\uE768";
+    private const string GlyphPause = "\uE769";
 
     private static readonly Typeface TitleFace = new(new FontFamily("Segoe UI Variable Text, Segoe UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
     private static readonly Typeface ArtistFace = new(new FontFamily("Segoe UI Variable Text, Segoe UI"), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
@@ -87,7 +87,10 @@ internal sealed class MediaStrip : FrameworkElement
     public MediaPart Hovered { get; set; }
     public MediaPart Pressed { get; set; }
 
-    public MediaLayout CurrentLayout => MediaLayout.Compute(Level, ActualWidth, ActualHeight, Media?.IsPlaying == true);
+    /// <summary>Settings: without the visualizer its room goes to the title.</summary>
+    public bool ShowVisualizer { get; set; } = true;
+
+    public MediaLayout CurrentLayout => MediaLayout.Compute(Level, ActualWidth, ActualHeight, ShowVisualizer && Media?.IsPlaying == true);
 
     protected override void OnRender(DrawingContext dc)
     {

@@ -9,7 +9,8 @@ using Pulse.Sensors.Providers;
 namespace Pulse.Sensors;
 
 /// <summary>
-/// Samples every sensor once per second on its own thread and publishes an immutable
+/// Samples every sensor on its own thread (every <see cref="Interval"/>, but once per second while
+/// someone wants process data, i.e. a panel is open) and publishes an immutable
 /// <see cref="SensorSnapshot"/>. Subscribers are called on the sensor thread and must
 /// marshal to their own UI thread (fire-and-forget) without blocking.
 /// </summary>
@@ -17,7 +18,7 @@ public sealed class SensorService : IDisposable
 {
     public const int HistoryLength = 300; // 5 minutes at 1 Hz
 
-    private static readonly TimeSpan Interval = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan FastInterval = TimeSpan.FromSeconds(1);
 
     private readonly PdhQuery _pdh;
     private readonly CpuProvider _cpu;
@@ -31,6 +32,7 @@ public sealed class SensorService : IDisposable
     private readonly ManualResetEventSlim _stop = new(false);
     private int _processDemand;
     private long _sequence;
+    private long _intervalTicks = FastInterval.Ticks;
     private volatile SensorSnapshot? _latest;
 
     public SensorService()
@@ -76,13 +78,20 @@ public sealed class SensorService : IDisposable
     public RingBuffer NetSendHistory { get; } = new(HistoryLength);
     public RingBuffer DiskHistory { get; } = new(HistoryLength);
 
+    /// <summary>Time between samples when no panel is open (settings: 1, 2 or 5 s).</summary>
+    public TimeSpan Interval
+    {
+        get => new(Interlocked.Read(ref _intervalTicks));
+        set => Interlocked.Exchange(ref _intervalTicks, Math.Clamp(value.Ticks, FastInterval.Ticks, TimeSpan.FromSeconds(10).Ticks));
+    }
+
     public CpuMetric CpuMetric
     {
         get => _cpu.Metric;
         set => _cpu.Metric = value;
     }
 
-    /// <summary>Raised on the sensor thread once per second.</summary>
+    /// <summary>Raised on the sensor thread after every sample.</summary>
     public event Action<SensorSnapshot>? SnapshotReady;
 
     public void Start() => _thread.Start();
@@ -99,7 +108,8 @@ public sealed class SensorService : IDisposable
         var next = Stopwatch.GetTimestamp();
         while (true)
         {
-            next += (long)(Interval.TotalSeconds * Stopwatch.Frequency);
+            var interval = Volatile.Read(ref _processDemand) > 0 ? FastInterval : Interval;
+            next += (long)(interval.TotalSeconds * Stopwatch.Frequency);
             var wait = Stopwatch.GetElapsedTime(Stopwatch.GetTimestamp(), next);
             if (wait < TimeSpan.Zero)
             {

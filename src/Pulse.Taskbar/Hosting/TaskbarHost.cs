@@ -19,7 +19,10 @@ internal sealed class TaskbarHost : IDisposable
         TaskbarHwnd = taskbarHwnd;
         Context = context;
         _modules = modules;
+        Requests = modules.Select(m => m.Request).ToList();
     }
+
+    public IReadOnlyList<ModuleRequest> Requests { get; }
 
     public nint TaskbarHwnd { get; }
     public WidgetContext Context { get; }

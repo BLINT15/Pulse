@@ -14,28 +14,51 @@ using Pulse.Widgets.Theme;
 
 namespace Pulse.Widgets.Osd;
 
+public enum OsdTone { Accent, Neutral, Critical }
+
+/// <summary>What an on-screen indicator says: an icon, a title and a state ("Caps Lock" "bekapcsolva").</summary>
+public sealed record OsdContent(string Glyph, OsdTone Tone, string Title, string State)
+{
+    private const string GlyphLocked = "\uE72E";
+    private const string GlyphUnlocked = "\uE785";
+    private const string GlyphMicrophone = "\uE720";
+    private const string GlyphMicrophoneOff = "\uF781";
+
+    public static OsdContent ForLockKey(LockKey key, bool on) =>
+        new(on ? GlyphLocked : GlyphUnlocked, on ? OsdTone.Accent : OsdTone.Neutral, LockKeys.DisplayName(key), on ? "bekapcsolva" : "kikapcsolva");
+
+    public static OsdContent ForMicrophone(bool muted) =>
+        new(muted ? GlyphMicrophoneOff : GlyphMicrophone, muted ? OsdTone.Critical : OsdTone.Accent, "Mikrofon", muted ? "némítva" : "bekapcsolva");
+}
+
 /// <summary>
-/// Briefly shows the state of Caps / Num / Scroll Lock or Insert at the bottom center of the
-/// monitor the user is working on (main UI thread). Never takes focus, lets clicks through,
-/// and stays away while a full-screen app is in front. The window is closed when it hides, so
-/// nothing is kept in memory between presses.
+/// Briefly shows an indicator (lock keys, microphone mute) at the bottom center of the monitor
+/// the user is working on (main UI thread). Never takes focus, lets clicks through, and stays
+/// away while a full-screen app is in front. The window is closed when it hides, so nothing is
+/// kept in memory between uses.
 /// </summary>
-public sealed partial class LockKeysOsd
+public sealed partial class OsdPresenter
 {
     public static readonly TimeSpan DefaultDuration = TimeSpan.FromSeconds(2); // as FluentFlyout's LockKeysDuration
 
     private readonly DispatcherTimer _hideTimer;
     private OsdWindow? _window;
 
-    public LockKeysOsd(TimeSpan? duration = null)
+    public OsdPresenter()
     {
-        _hideTimer = new DispatcherTimer(duration ?? DefaultDuration, DispatcherPriority.Normal, (_, _) => Hide(), Dispatcher.CurrentDispatcher);
+        _hideTimer = new DispatcherTimer(DefaultDuration, DispatcherPriority.Normal, (_, _) => Hide(), Dispatcher.CurrentDispatcher);
         _hideTimer.Stop();
+    }
+
+    public TimeSpan Duration
+    {
+        get => _hideTimer.Interval;
+        set => _hideTimer.Interval = value;
     }
 
     /// <summary>Show (or update) the indicator; returns a status line for the log and the control pipe.</summary>
     /// <param name="monitor">Any rectangle on the target monitor; default: where the user works.</param>
-    public string Show(LockKey key, bool on, RectPx? monitor = null)
+    public string Show(OsdContent content, RectPx? monitor = null)
     {
         if (FullscreenState.AppInFront())
         {
@@ -49,10 +72,10 @@ public sealed partial class LockKeysOsd
             _window = null;
         }
         _window ??= new OsdWindow();
-        var rect = _window.ShowState(key, on, area);
+        var rect = _window.ShowContent(content, area);
         _hideTimer.Stop();
         _hideTimer.Start();
-        return $"{LockKeys.DisplayName(key)} {(on ? "on" : "off")} at {rect} on {area.Name}";
+        return $"{content.Title} {content.State} at {rect} on {area.Name}";
     }
 
     public void Hide()
@@ -113,8 +136,6 @@ public sealed partial class LockKeysOsd
 /// <summary>The indicator itself: icon, key name and state on a rounded panel.</summary>
 internal sealed partial class OsdWindow : Window
 {
-    private const string GlyphLocked = "";
-    private const string GlyphUnlocked = "";
     private const double MarginAboveWorkArea = 48;
 
     private static readonly FontFamily TextFont = new("Segoe UI Variable Text, Segoe UI");
@@ -173,12 +194,17 @@ internal sealed partial class OsdWindow : Window
     public uint Dpi { get; private set; }
 
     /// <summary>Fill in, size to content and place at the bottom center of the area's work area.</summary>
-    public RectPx ShowState(LockKey key, bool on, MonitorAreas.MonitorArea area)
+    public RectPx ShowContent(OsdContent content, MonitorAreas.MonitorArea area)
     {
-        _icon.Text = on ? GlyphLocked : GlyphUnlocked;
-        _icon.Foreground = on ? _palette.Normal : _palette.Secondary;
-        _name.Text = LockKeys.DisplayName(key);
-        _state.Text = on ? "bekapcsolva" : "kikapcsolva";
+        _icon.Text = content.Glyph;
+        _icon.Foreground = content.Tone switch
+        {
+            OsdTone.Accent => _palette.Normal,
+            OsdTone.Critical => _palette.Critical,
+            _ => _palette.Secondary,
+        };
+        _name.Text = content.Title;
+        _state.Text = content.State;
 
         var hwnd = new WindowInteropHelper(this).EnsureHandle();
         if (!IsVisible)

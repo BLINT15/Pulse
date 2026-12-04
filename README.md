@@ -7,6 +7,7 @@ C#, .NET 10, WPF. Munkanév.
 - F0 jelentés (tálcába ágyazás): [docs/F0-jelentes.md](docs/F0-jelentes.md)
 - F1 jelentés (rendszermonitor): [docs/F1-jelentes.md](docs/F1-jelentes.md)
 - F2 jelentés (média): [docs/F2-jelentes.md](docs/F2-jelentes.md)
+- F3 jelentés (hang, beállítások, tálcaikon): [docs/F3-jelentes.md](docs/F3-jelentes.md)
 
 ## Build és futtatás
 
@@ -20,8 +21,12 @@ C#, .NET 10, WPF. Munkanév.
 
 A rendszer-widgetre (jobbra) kattintva nyílik a rendszerpanel. Innen indítható a Feladatkezelő és a fejlesztői ablak, és itt lehet kilépni.
 A média widgeten (balra) a gombok vezérlik a lejátszást; a borítóra vagy a címre kattintva nyílik a lejátszási panel.
+A hang widgeten (jobbra) a mikrofonra kattintva némíthatsz, máshová kattintva nyílik a hangpanel (kimenetváltás, hangerő); görgetéssel a hangerő változik.
+Mikrofonnémítás bárhonnan: **Ctrl+Alt+Shift+M** (a beállításokban átírható).
 Caps / Num / Scroll Lock vagy Insert lenyomásakor 2 másodpercre jelző jelenik meg annak a monitornak az alján, ahol éppen dolgozol.
 
-**Automatikus indítás (ideiglenes, az F3-ig):** az Indítópult mappában lévő `Pulse.lnk` bejelentkezéskor elindítja az `artifacts\publish\Pulse.exe`-t. Kikapcsolás: töröld a parancsikont (`shell:startup`). Mivel ez a példány az `artifacts\publish` mappából fut, új Release előtt állítsd le (`.\scripts\pulsectl.ps1 exit`), különben a publish nem tudja felülírni a fájlokat.
+**Beállítások:** a tálcaikonra kattintva (a rejtett ikonok, ^ alatt), vagy a Pulse újbóli elindításával. Minden változás azonnal érvénybe lép. Fájl: `%APPDATA%\Pulse\settings.json`.
+
+**Automatikus indítás:** a beállítások „Általános” oldalán kapcsolható (HKCU Run kulcs). Most az `artifacts\publish\Pulse.exe`-t indítja. Mivel ez a példány az `artifacts\publish` mappából fut, új Release előtt állítsd le (`.\scripts\pulsectl.ps1 exit`), különben a publish nem tudja felülírni a fájlokat.
 
 Követelmény: .NET 10 SDK. Napló: `%LOCALAPPDATA%\Pulse\logs\`.
