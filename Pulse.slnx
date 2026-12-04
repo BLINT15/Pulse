@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Pulse.App/Pulse.App.csproj" />
+    <Project Path="src/Pulse.Core/Pulse.Core.csproj" />
+    <Project Path="src/Pulse.Taskbar/Pulse.Taskbar.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Pulse.Taskbar.Tests/Pulse.Taskbar.Tests.csproj" />
+  </Folder>
+</Solution>

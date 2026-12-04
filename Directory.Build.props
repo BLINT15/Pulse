@@ -1,0 +1,14 @@
+<Project>
+  <!-- Közös beállítások minden projektre. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Deterministic>true</Deterministic>
+    <Version>0.0.1</Version>
+    <Company>Pulse</Company>
+    <Product>Pulse</Product>
+  </PropertyGroup>
+</Project>
