@@ -263,6 +263,17 @@ public class HotkeyTests
     }
 
     [Fact]
+    public void Automatic_updates_are_on_by_default_and_an_old_file_keeps_them_on()
+    {
+        Assert.True(PulseSettings.Default.Updates.Automatic);
+        // A settings file from before updates existed has no "updates" section.
+        Assert.True(SettingsStore.Deserialize("""{ "sensorIntervalSeconds": 2 }""").Updates.Automatic);
+        var off = PulseSettings.Default with { Updates = new UpdateSettings { Automatic = false } };
+        Assert.False(SettingsStore.Deserialize(SettingsStore.Serialize(off)).Updates.Automatic);
+        Assert.False(off.AffectsTaskbar(PulseSettings.Default));
+    }
+
+    [Fact]
     public void Default_microphone_hotkey_is_valid() =>
         Assert.True(Hotkey.TryParse(PulseSettings.Default.Audio.MicMuteHotkey, out _));
 }

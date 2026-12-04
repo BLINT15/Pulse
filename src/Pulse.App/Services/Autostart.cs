@@ -63,6 +63,48 @@ internal static class Autostart
         Log.Info("Autostart: off");
     }
 
+    /// <summary>First start after installing: on, without letting an error stop the start-up.</summary>
+    public static void EnableQuietly()
+    {
+        try { Enable(); }
+        catch (Exception ex) { Log.Warn($"Autostart: could not turn on after installing: {ex.Message}"); }
+    }
+
+    /// <summary>Uninstalling: removes the entry if it starts this exe (a dev build's entry stays).</summary>
+    public static void DisableIfThisExe()
+    {
+        try
+        {
+            if (Read() is { Path: { } path } && string.Equals(path, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase))
+                Disable();
+        }
+        catch
+        {
+            // The uninstaller must go on regardless.
+        }
+    }
+
+    /// <summary>
+    /// The installed Pulse takes over an entry that starts another copy (an older dev build), so
+    /// Windows starts the copy that updates itself.
+    /// </summary>
+    public static void TakeOverForInstalledCopy()
+    {
+        try
+        {
+            var state = Read();
+            if (state is { Enabled: true, PointsElsewhere: true })
+            {
+                Log.Info($"Autostart: the entry started {state.Path}; it now starts the installed copy");
+                Enable();
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"Autostart: could not take the entry over: {ex.Message}");
+        }
+    }
+
     public static string Describe()
     {
         var s = Read();

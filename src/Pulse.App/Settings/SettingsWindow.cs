@@ -25,7 +25,9 @@ internal sealed record SettingsServices(
     Action<LockKey> PreviewLockKey,
     Action OpenLogs,
     Action ShowDeveloperWindow,
-    Action TestAlert);
+    Action TestAlert,
+    UpdateService? Updates,
+    Action RestartForUpdate);
 
 /// <summary>
 /// Pulse's settings, in the look of Windows 11 Settings (the built-in Fluent theme, Mica).
@@ -466,8 +468,9 @@ internal sealed class SettingsWindow : Window
     private UIElement BuildAbout()
     {
         var panel = new StackPanel();
-        var version = typeof(SettingsWindow).Assembly.GetName().Version;
+        string version = _services.Updates?.CurrentVersion ?? typeof(SettingsWindow).Assembly.GetName().Version?.ToString(3) ?? "?";
         panel.Children.Add(Card("\uE946", $"Pulse {version}", $"Saját tálcawidget- és rendszerfigyelő alkalmazás.\n{Environment.ProcessPath}", null));
+        panel.Children.Add(UpdatesCard());
 
         var folders = new StackPanel { Orientation = Orientation.Horizontal };
         folders.Children.Add(Button("Naplók megnyitása", _services.OpenLogs));
@@ -479,6 +482,44 @@ internal sealed class SettingsWindow : Window
         panel.Children.Add(Card("\uEC7A", "Fejlesztői ablak", "Tálcák, elrendezés, mérések élőben.",
             Button("Megnyitás", _services.ShowDeveloperWindow)));
         return panel;
+    }
+
+    /// <summary>Updates: a live status line, check now, restart into a downloaded version, automatic on/off.</summary>
+    private Border UpdatesCard()
+    {
+        var updates = _services.Updates;
+        var status = Secondary(updates?.Status ?? "A frissítő nem indult el (részletek a naplóban).");
+        var check = Button("Keresés most", () => _ = updates?.CheckAsync());
+        var restart = Button("Telepítés most", _services.RestartForUpdate);
+        restart.SetResourceReference(StyleProperty, "AccentButtonStyle");
+        restart.Margin = new Thickness(8, 0, 0, 0);
+        restart.ToolTip = "A Pulse bezárul, feltelepíti az új változatot, és újraindul";
+        var automatic = Switch(Current.Updates.Automatic, on => Change(s => s with { Updates = s.Updates with { Automatic = on } }));
+        automatic.Margin = new Thickness(16, 0, 0, 0);
+        automatic.ToolTip = "Automatikus frissítés";
+        var row = new StackPanel { Orientation = Orientation.Horizontal };
+        row.Children.Add(check);
+        row.Children.Add(restart);
+        row.Children.Add(automatic);
+
+        void Refresh()
+        {
+            status.Text = updates?.Status ?? status.Text;
+            check.IsEnabled = updates is { IsInstalled: true, Busy: false };
+            restart.Visibility = updates?.ReadyVersion is null ? Visibility.Collapsed : Visibility.Visible;
+            automatic.IsEnabled = updates?.IsInstalled == true;
+        }
+        Refresh();
+        if (updates is not null)
+        {
+            // Changes come from a background thread; the card lives until the page or the window changes.
+            Action changed = () => Dispatcher.BeginInvoke(Refresh);
+            updates.Changed += changed;
+            status.Unloaded += (_, _) => updates.Changed -= changed;
+        }
+        return Card("\uE895", "Frissítések",
+            "Automatikusan a GitHubról: a háttérben letölti az új változatot, és a Pulse következő indításakor feltelepíti.",
+            row, below: status);
     }
 
     // ---- building blocks ----------------------------------------------------------------

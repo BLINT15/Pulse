@@ -480,3 +480,7 @@ $RECYCLE.BIN/
 
 # Vim temporary swap files
 *.swp
+
+# Pulse: local planning notes and phase reports (private, not published)
+/TERV.md
+/docs/

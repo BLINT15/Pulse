@@ -9,6 +9,8 @@
     <TargetFramework>net10.0-windows10.0.22621.0</TargetFramework>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\Pulse.ico</ApplicationIcon>
+    <!-- Program.Main: Velopack's install/update hooks run before the WPF application starts. -->
+    <StartupObject>Pulse.App.Program</StartupObject>
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
     <TieredPGO>true</TieredPGO>
@@ -35,6 +37,10 @@
     <ProjectReference Include="..\Pulse.Sensors\Pulse.Sensors.csproj" />
     <ProjectReference Include="..\Pulse.Widgets\Pulse.Widgets.csproj" />
     <ProjectReference Include="..\Pulse.Media\Pulse.Media.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Velopack" Version="1.2.161" />
   </ItemGroup>
 
 </Project>

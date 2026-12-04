@@ -69,6 +69,7 @@ public partial class App : Application
     private HotkeyService? _hotkeys;
     private TrayIcon? _tray;
     private GameMode? _gameMode;
+    private UpdateService? _updates;
     private SettingsWindow? _settingsWindow;
     private ControlWindow? _devWindow;
     private Timer? _perfTimer;
@@ -185,6 +186,7 @@ public partial class App : Application
             Alerts: AlertsCommand,
             Clipboard: ClipboardCommand,
             YouTube: YouTubeCommand,
+            Update: UpdateCommand,
             Fps: FpsCommand,
             GameMode: arg =>
             {
@@ -213,6 +215,14 @@ public partial class App : Application
 
         Safely("alerts", () => _alerts = new AlertService(sensors, s.Alerts, (_, title, text) =>
             Dispatcher.BeginInvoke(() => _tray?.ShowNotification(title, text, warning: true, onClick: () => ShowSettings(SettingsWindow.AlertsPage)))));
+
+        Safely("updates", () =>
+        {
+            var updates = _updates = new UpdateService(s.Updates.Automatic);
+            updates.Downloaded += version => Dispatcher.BeginInvoke(() => _tray?.ShowNotification("Frissítés letöltve",
+                $"A Pulse {version} a következő indításkor települ. Ha most szeretnéd, kattints ide.", warning: false, onClick: RestartForUpdate));
+            if (updates.IsInstalled) Autostart.TakeOverForInstalledCopy();
+        });
 
         if (HasFlag("--dev")) ShowDeveloperWindow();
         if (HasFlag("--settings")) ShowSettings();
@@ -317,6 +327,7 @@ public partial class App : Application
         if (now.Pomodoro != old.Pomodoro) _pomodoro?.Configure(now.Pomodoro);
         if (now.Alerts != old.Alerts) _alerts?.Configure(now.Alerts);
         if (now.Fps != old.Fps) _frameRate?.Configure(now.Fps.Enabled, now.Fps.OnlyFullscreen);
+        if (now.Updates != old.Updates) _updates?.Configure(now.Updates.Automatic);
         if (now.Clipboard != old.Clipboard || now.ClipboardWidget.Enabled != old.ClipboardWidget.Enabled) Safely("clipboard history", () => ApplyClipboard(now));
     }
 
@@ -446,6 +457,33 @@ public partial class App : Application
         var items = _clipboard.Items;
         return $"clipboard history: {(_clipboardWatcher is null ? "off" : _clipboard.Paused ? "paused" : "recording")}, " +
                $"{items.Count}/{_clipboard.Capacity} entries, {items.Sum(i => i.Text.Length)} characters";
+    }
+
+    // ---- updates --------------------------------------------------------------------------
+
+    /// <summary>Installs the downloaded update now: Pulse closes normally and the updater starts the new version.</summary>
+    private void RestartForUpdate()
+    {
+        if (_updates?.PrepareRestart() == true) Shutdown();
+    }
+
+    /// <summary>Control pipe: update [check|restart].</summary>
+    private string UpdateCommand(string arg)
+    {
+        if (_updates is null) return "updates: not running";
+        switch (arg)
+        {
+            case "": break;
+            case "check":
+                _ = _updates.CheckAsync();
+                return "update check started (update: see the status)";
+            case "restart":
+                if (_updates.ReadyVersion is null) return "no downloaded update";
+                RestartForUpdate();
+                return "restarting into the update";
+            default: return "usage: update [check|restart]";
+        }
+        return _updates.Describe();
     }
 
     // ---- tools ----------------------------------------------------------------------------
@@ -659,7 +697,9 @@ public partial class App : Application
             PreviewLockKey: key => Log.Debug("Lock keys preview: " + ShowLockKey(key, null)),
             OpenLogs: OpenLogs,
             ShowDeveloperWindow: ShowDeveloperWindow,
-            TestAlert: () => Log.Info("Settings: " + AlertsCommand("test"))));
+            TestAlert: () => Log.Info("Settings: " + AlertsCommand("test")),
+            Updates: _updates,
+            RestartForUpdate: RestartForUpdate));
         _settingsWindow.Closed += (_, _) => _settingsWindow = null;
         _settingsWindow.ShowPage(page);
         _settingsWindow.Show();
@@ -756,6 +796,7 @@ public partial class App : Application
         _pomodoro?.Dispose();
         _clipboardWatcher?.Dispose();
         _youTube?.Dispose(); // stops a running download; its temporary folder goes at the next start
+        _updates?.Dispose();
         _osd?.Hide();
         _audio?.Dispose();
         _visualizer?.Dispose();

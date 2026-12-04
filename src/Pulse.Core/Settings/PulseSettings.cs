@@ -150,6 +150,13 @@ public sealed record FpsSettings
     public bool OnlyFullscreen { get; init; } = true;
 }
 
+/// <summary>Updates of an installed copy from the GitHub releases.</summary>
+public sealed record UpdateSettings
+{
+    /// <summary>Look for a new version every few hours, download it, install it at the next start.</summary>
+    public bool Automatic { get; init; } = true;
+}
+
 /// <summary>Clipboard history: kept in memory only, and only while its widget is enabled.</summary>
 public sealed record ClipboardSettings
 {
@@ -198,6 +205,8 @@ public sealed record PulseSettings
     public WidgetSettings ToolsWidget { get; init; } = new() { Side = WidgetSide.BesideStart };
 
     public YouTubeSettings YouTube { get; init; } = new();
+
+    public UpdateSettings Updates { get; init; } = new();
 
     /// <summary>
     /// Per monitor, by device name (DISPLAY2): widgets at all, and which ones. Monitors not listed
@@ -287,6 +296,7 @@ public sealed record PulseSettings
         ClipboardWidget = NormalizeWidget(ClipboardWidget, WidgetSide.Right, enabled: false),
         ToolsWidget = NormalizeWidget(ToolsWidget, WidgetSide.BesideStart),
         YouTube = (YouTube ?? new()).Normalized(),
+        Updates = Updates ?? new(),
         Alerts = (Alerts ?? new()).Normalized(),
         Pomodoro = (Pomodoro ?? new()).Normalized(),
         Clipboard = (Clipboard ?? new()).Normalized(),
