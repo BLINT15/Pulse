@@ -35,6 +35,7 @@ public sealed class Palette
         Warning = Brush(light ? 0xFF9D5D00u : 0xFFFFC83Du);
         Critical = Brush(light ? 0xFFC42B1Cu : 0xFFFF6B6Bu);
         Send = Brush(light ? 0xFF8A3FC7u : 0xFFD59CFFu);
+        Success = Brush(light ? 0xFF0F7B0Fu : 0xFF6CCB5Fu);
         HitTestable = Brush(0x01000000u);
         Hover = Brush(light ? 0x10000000u : 0x18FFFFFFu);
         Pressed = Brush(light ? 0x1C000000u : 0x26FFFFFFu);
@@ -55,6 +56,9 @@ public sealed class Palette
     public SolidColorBrush Warning { get; }
     public SolidColorBrush Critical { get; }
     public SolidColorBrush Send { get; }
+
+    /// <summary>Green, as Windows' "success" color (Pomodoro breaks).</summary>
+    public SolidColorBrush Success { get; }
 
     /// <summary>Alpha 1/255: invisible, but makes per-pixel layered windows receive clicks there.</summary>
     public SolidColorBrush HitTestable { get; }

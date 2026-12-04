@@ -5,6 +5,7 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using Pulse.Core;
 using Pulse.Sensors;
+using Pulse.Sensors.Fps;
 using Pulse.Sensors.Model;
 using Pulse.Widgets.Controls;
 using Pulse.Widgets.Theme;
@@ -22,6 +23,7 @@ public sealed class SystemFlyout : FlyoutWindow
     private const int ProcessRows = 5; // fixed, so the flyout height does not jump when data arrives
 
     private readonly SensorService _sensors;
+    private readonly FrameRateMonitor? _frames;
     private readonly Action _openDeveloperWindow;
     private readonly Action _exit;
     private readonly float[] _cpuHistory = new float[HistorySeconds];
@@ -33,10 +35,14 @@ public sealed class SystemFlyout : FlyoutWindow
     private IDisposable? _processDemand;
     private SensorSnapshot? _pending;
     private int _renderScheduled;
+    private FrameRateReading? _pendingFrames;
+    private int _framesScheduled;
 
     // Content (rebuilt when the theme changes).
     private Border _root = null!;
     private TextBlock _uptime = null!, _cpuValue = null!, _cpuFreq = null!, _cpuSplit = null!, _cpuName = null!;
+    private TextBlock _fpsValue = null!, _fpsApp = null!, _fpsFrameTime = null!, _fpsLow = null!;
+    private Border _fpsCard = null!;
     private TextBlock _gpuValue = null!, _gpuRight = null!, _gpuEngine = null!, _gpuName = null!, _gpuDetails = null!;
     private TextBlock _ramValue = null!, _ramRight = null!, _ramDetails = null!;
     private TextBlock _netValue = null!, _netDetails = null!, _diskDetails = null!;
@@ -44,10 +50,12 @@ public sealed class SystemFlyout : FlyoutWindow
     private CoreGrid _cores = null!;
     private StackPanel _topCpu = null!, _topRam = null!;
 
-    public SystemFlyout(SensorService sensors, Action openDeveloperWindow, Action exit)
+    /// <param name="frames">Frame rate of the app in front; its card shows only while there is a reading.</param>
+    public SystemFlyout(SensorService sensors, FrameRateMonitor? frames, Action openDeveloperWindow, Action exit)
         : base("System", "Pulse – rendszer", FlyoutWidth)
     {
         _sensors = sensors;
+        _frames = frames;
         _openDeveloperWindow = openDeveloperWindow;
         _exit = exit;
         Content = BuildContent();
@@ -56,16 +64,21 @@ public sealed class SystemFlyout : FlyoutWindow
     protected override void BeforeShow()
     {
         if (_sensors.Latest is { } latest) Render(latest);
+        // The window is sized once, when it opens: the frame rate card is there or not for its lifetime.
+        _fpsCard.Visibility = _frames?.Latest is null ? Visibility.Collapsed : Visibility.Visible;
+        RenderFrames(_frames?.Latest);
     }
 
     protected override void StartUpdates()
     {
         _processDemand ??= _sensors.RequestProcesses();
         _sensors.SnapshotReady += OnSnapshot;
+        if (_frames is not null) _frames.Updated += OnFrames;
     }
 
     protected override void StopUpdates()
     {
+        if (_frames is not null) _frames.Updated -= OnFrames;
         _sensors.SnapshotReady -= OnSnapshot;
         _processDemand?.Dispose();
         _processDemand = null;
@@ -82,7 +95,34 @@ public sealed class SystemFlyout : FlyoutWindow
             }, DispatcherPriority.Normal);
     }
 
+    private void OnFrames(FrameRateReading? reading)
+    {
+        Volatile.Write(ref _pendingFrames, reading);
+        if (Interlocked.Exchange(ref _framesScheduled, 1) == 0)
+            Dispatcher.BeginInvoke(() =>
+            {
+                Interlocked.Exchange(ref _framesScheduled, 0);
+                RenderFrames(Volatile.Read(ref _pendingFrames));
+            }, DispatcherPriority.Normal);
+    }
+
     // ---- rendering -------------------------------------------------------------------------
+
+    private void RenderFrames(FrameRateReading? r)
+    {
+        if (_fpsCard.Visibility != Visibility.Visible) return;
+        if (r is null)
+        {
+            _fpsValue.Text = "–";
+            _fpsFrameTime.Text = "";
+            _fpsLow.Text = "nincs új képkocka";
+            return;
+        }
+        _fpsApp.Text = r.ProcessName;
+        _fpsValue.Text = $"{r.Fps:0} FPS";
+        _fpsFrameTime.Text = $"{Format.Number(r.FrameTimeMs, 1)} ms";
+        _fpsLow.Text = (r.OnePercentLowFps is { } low ? $"1% low {low:0} · " : "") + (r.Api == "DxgKrnl" ? "Vulkan/OpenGL/egyéb" : r.Api);
+    }
 
     private void Render(SensorSnapshot s)
     {
@@ -196,6 +236,17 @@ public sealed class SystemFlyout : FlyoutWindow
         Grid.SetColumn(_uptime, 1);
         header.Children.Add(_uptime);
         stack.Children.Add(header);
+
+        // Frame rate of the app in front (a game), while there is one.
+        _fpsValue = BigValue();
+        _fpsApp = Text("", 13, FontWeights.SemiBold, Palette.Foreground);
+        _fpsApp.TextTrimming = TextTrimming.CharacterEllipsis;
+        _fpsApp.MaxWidth = 200;
+        _fpsFrameTime = Text("", 12, FontWeights.Normal, Palette.Secondary);
+        _fpsLow = Small("");
+        _fpsCard = Card(TitleRow("Képkockasebesség", _fpsValue, _fpsApp, _fpsFrameTime), _fpsLow);
+        _fpsCard.Visibility = Visibility.Collapsed;
+        stack.Children.Add(_fpsCard);
 
         // CPU
         _cpuValue = BigValue();

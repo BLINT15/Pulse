@@ -150,6 +150,53 @@ public sealed class SettingsTests : IDisposable
     }
 
     [Fact]
+    public void An_F4_file_gets_the_F5_defaults()
+    {
+        var s = SettingsStore.Deserialize("""{ "version": 2, "systemWidget": { "enabled": true, "side": "right" } }""");
+
+        Assert.True(s.PomodoroWidget.Enabled);
+        Assert.Equal(WidgetSide.Left, s.PomodoroWidget.Side);
+        Assert.False(s.ClipboardWidget.Enabled);           // opt-in: it keeps what is copied
+        Assert.True(s.Alerts.Enabled);
+        Assert.Equal(85, s.Alerts.GpuTemperature.Threshold);
+        Assert.Equal(25, s.Pomodoro.FocusMinutes);
+        Assert.Equal(25, s.Clipboard.MaxItems);
+        Assert.True(s.Fps.Enabled && s.Fps.OnlyFullscreen);
+    }
+
+    [Fact]
+    public void A_null_clipboard_widget_stays_off()
+    {
+        var s = SettingsStore.Deserialize("""{ "clipboardWidget": null, "pomodoroWidget": null, "fps": null, "alerts": null }""");
+
+        Assert.False(s.ClipboardWidget.Enabled);
+        Assert.True(s.PomodoroWidget.Enabled);
+        Assert.NotNull(s.Fps);
+        Assert.Equal(AlertSettings.DefaultGpuTemperature, s.Alerts.GpuTemperature.Threshold);
+    }
+
+    [Fact]
+    public void F5_values_are_clamped()
+    {
+        var s = SettingsStore.Deserialize("""
+            {
+              "alerts": { "gpuTemperature": { "threshold": 400 }, "memory": { "threshold": 0, "enabled": false }, "gpuMemory": null },
+              "pomodoro": { "focusMinutes": 0, "shortBreakMinutes": 500, "longBreakEvery": 1 },
+              "clipboard": { "maxItems": 31 }
+            }
+            """);
+
+        Assert.Equal(110, s.Alerts.GpuTemperature.Threshold);
+        Assert.Equal(AlertSettings.DefaultMemory, s.Alerts.Memory.Threshold);
+        Assert.False(s.Alerts.Memory.Enabled);
+        Assert.Equal(AlertSettings.DefaultGpuMemory, s.Alerts.GpuMemory.Threshold);
+        Assert.Equal(25, s.Pomodoro.FocusMinutes);
+        Assert.Equal(60, s.Pomodoro.ShortBreakMinutes);
+        Assert.Equal(2, s.Pomodoro.LongBreakEvery);
+        Assert.Equal(50, s.Clipboard.MaxItems);
+    }
+
+    [Fact]
     public void Monitor_settings_are_cleaned_up()
     {
         var s = SettingsStore.Deserialize("""

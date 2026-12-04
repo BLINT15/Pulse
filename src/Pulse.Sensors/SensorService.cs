@@ -37,6 +37,7 @@ public sealed class SensorService : IDisposable
     private long _intervalTicks = FastInterval.Ticks;
     private volatile SensorSnapshot? _latest;
     private volatile bool _throttled;
+    private volatile bool _keepGpuDetails;
 
     public SensorService()
     {
@@ -93,6 +94,16 @@ public sealed class SensorService : IDisposable
     {
         get => _throttled;
         set => _throttled = value;
+    }
+
+    /// <summary>
+    /// Read the GPU details (temperature, power, clocks) in every sample, not only while a panel
+    /// shows them: the GPU temperature alert needs them. One driver query, well under a millisecond.
+    /// </summary>
+    public bool KeepGpuDetails
+    {
+        get => _keepGpuDetails;
+        set => _keepGpuDetails = value;
     }
 
     public CpuMetric CpuMetric
@@ -160,7 +171,7 @@ public sealed class SensorService : IDisposable
             disk = new DiskReading(read, write, Math.Clamp(100 - (_pdh.Read(_diskIdle) ?? 100), 0, 100));
         long t1 = Stopwatch.GetTimestamp();
 
-        var gpu = _gpu.Read(details: Volatile.Read(ref _processDemand) > 0);
+        var gpu = _gpu.Read(details: _keepGpuDetails || Volatile.Read(ref _processDemand) > 0);
         long t2 = Stopwatch.GetTimestamp();
 
         var memory = MemoryProvider.Read();

@@ -21,8 +21,10 @@ public static class WidgetIds
     public const string System = "system";
     public const string Media = "media";
     public const string Audio = "audio";
+    public const string Pomodoro = "pomodoro";
+    public const string Clipboard = "clipboard";
 
-    public static IReadOnlyList<string> All { get; } = [System, Media, Audio];
+    public static IReadOnlyList<string> All { get; } = [System, Media, Audio, Pomodoro, Clipboard];
 }
 
 /// <summary>One taskbar widget: shown or not, on which side of the taskbar icons, and how big at most.</summary>
@@ -78,6 +80,81 @@ public sealed record AudioSettings
     public string[] HiddenOutputs { get; init; } = [];
 }
 
+/// <summary>One alert: on or off, and the value (degrees or percent) it watches for.</summary>
+public sealed record AlertRule
+{
+    public bool Enabled { get; init; } = true;
+    public double Threshold { get; init; }
+}
+
+/// <summary>Notifications when a value stays above its threshold (see Pulse.Core.Alerts).</summary>
+public sealed record AlertSettings
+{
+    public const double DefaultGpuTemperature = 85, DefaultMemory = 90, DefaultGpuMemory = 95;
+
+    public bool Enabled { get; init; } = true;
+    public AlertRule GpuTemperature { get; init; } = new() { Threshold = DefaultGpuTemperature };
+    public AlertRule Memory { get; init; } = new() { Threshold = DefaultMemory };
+    public AlertRule GpuMemory { get; init; } = new() { Threshold = DefaultGpuMemory };
+
+    /// <summary>Missing rules and thresholds take the defaults; the rest is kept in a sane range.</summary>
+    public AlertSettings Normalized() => this with
+    {
+        GpuTemperature = Rule(GpuTemperature, DefaultGpuTemperature, 50, 110),
+        Memory = Rule(Memory, DefaultMemory, 50, 99),
+        GpuMemory = Rule(GpuMemory, DefaultGpuMemory, 50, 99),
+    };
+
+    private static AlertRule Rule(AlertRule? rule, double fallback, double min, double max) =>
+        rule is null ? new() { Threshold = fallback }
+        : rule with { Threshold = rule.Threshold > 0 && double.IsFinite(rule.Threshold) ? Math.Clamp(rule.Threshold, min, max) : fallback };
+}
+
+/// <summary>The Pomodoro timer's phases, in minutes.</summary>
+public sealed record PomodoroSettings
+{
+    public int FocusMinutes { get; init; } = 25;
+    public int ShortBreakMinutes { get; init; } = 5;
+    public int LongBreakMinutes { get; init; } = 15;
+
+    /// <summary>A long break after this many focus periods.</summary>
+    public int LongBreakEvery { get; init; } = 4;
+
+    /// <summary>A break starts by itself when a focus period ends.</summary>
+    public bool AutoStartBreaks { get; init; } = true;
+
+    /// <summary>The next focus period starts by itself when a break ends (off: it waits for a click).</summary>
+    public bool AutoStartFocus { get; init; }
+
+    /// <summary>The notification at the end of a phase makes a sound.</summary>
+    public bool Sound { get; init; } = true;
+
+    public PomodoroSettings Normalized() => this with
+    {
+        FocusMinutes = Math.Clamp(FocusMinutes <= 0 ? 25 : FocusMinutes, 1, 180),
+        ShortBreakMinutes = Math.Clamp(ShortBreakMinutes <= 0 ? 5 : ShortBreakMinutes, 1, 60),
+        LongBreakMinutes = Math.Clamp(LongBreakMinutes <= 0 ? 15 : LongBreakMinutes, 1, 120),
+        LongBreakEvery = Math.Clamp(LongBreakEvery <= 0 ? 4 : LongBreakEvery, 2, 12),
+    };
+}
+
+/// <summary>Frame rate of the app in front (a game), on the system widget and panel.</summary>
+public sealed record FpsSettings
+{
+    public bool Enabled { get; init; } = true;
+
+    /// <summary>Only while a full-screen window (a game) is in front; off: any app that draws frames.</summary>
+    public bool OnlyFullscreen { get; init; } = true;
+}
+
+/// <summary>Clipboard history: kept in memory only, and only while its widget is enabled.</summary>
+public sealed record ClipboardSettings
+{
+    public int MaxItems { get; init; } = 25;
+
+    public ClipboardSettings Normalized() => this with { MaxItems = MaxItems switch { <= 10 => 10, <= 25 => 25, _ => 50 } };
+}
+
 /// <summary>
 /// Everything the user can change. Immutable: changes go through <see cref="SettingsStore.Update"/>.
 /// Missing properties in the JSON keep their defaults, so new settings need no migration.
@@ -92,6 +169,10 @@ public sealed record PulseSettings
     public WidgetSettings SystemWidget { get; init; } = new() { Side = WidgetSide.Right };
     public WidgetSettings MediaWidget { get; init; } = new() { Side = WidgetSide.Left };
     public WidgetSettings AudioWidget { get; init; } = new() { Side = WidgetSide.Right };
+    public WidgetSettings PomodoroWidget { get; init; } = new() { Side = WidgetSide.Left };
+
+    /// <summary>Off until the user turns it on: the history keeps whatever is copied (in memory).</summary>
+    public WidgetSettings ClipboardWidget { get; init; } = new() { Side = WidgetSide.Right, Enabled = false };
 
     /// <summary>
     /// Per monitor, by device name (DISPLAY2): widgets at all, and which ones. Monitors not listed
@@ -128,6 +209,14 @@ public sealed record PulseSettings
 
     public AudioSettings Audio { get; init; } = new();
 
+    public AlertSettings Alerts { get; init; } = new();
+
+    public PomodoroSettings Pomodoro { get; init; } = new();
+
+    public ClipboardSettings Clipboard { get; init; } = new();
+
+    public FpsSettings Fps { get; init; } = new();
+
     public static PulseSettings Default { get; } = new();
 
     public MonitorSettings Monitor(string monitorName) =>
@@ -146,6 +235,8 @@ public sealed record PulseSettings
         WidgetIds.System => SystemWidget,
         WidgetIds.Media => MediaWidget,
         WidgetIds.Audio => AudioWidget,
+        WidgetIds.Pomodoro => PomodoroWidget,
+        WidgetIds.Clipboard => ClipboardWidget,
         _ => throw new ArgumentOutOfRangeException(nameof(widgetId), widgetId, "unknown widget"),
     };
 
@@ -166,6 +257,12 @@ public sealed record PulseSettings
         SystemWidget = NormalizeWidget(SystemWidget, WidgetSide.Right),
         MediaWidget = NormalizeWidget(MediaWidget, WidgetSide.Left),
         AudioWidget = NormalizeWidget(AudioWidget, WidgetSide.Right),
+        PomodoroWidget = NormalizeWidget(PomodoroWidget, WidgetSide.Left),
+        ClipboardWidget = NormalizeWidget(ClipboardWidget, WidgetSide.Right, enabled: false),
+        Alerts = (Alerts ?? new()).Normalized(),
+        Pomodoro = (Pomodoro ?? new()).Normalized(),
+        Clipboard = (Clipboard ?? new()).Normalized(),
+        Fps = Fps ?? new(),
     };
 
     /// <summary>True when the taskbar widgets have to be rebuilt to reflect the change.</summary>
@@ -173,13 +270,15 @@ public sealed record PulseSettings
         SystemWidget != other.SystemWidget ||
         MediaWidget != other.MediaWidget ||
         AudioWidget != other.AudioWidget ||
+        PomodoroWidget != other.PomodoroWidget ||
+        ClipboardWidget != other.ClipboardWidget ||
         !SameMonitors(Monitors, other.Monitors) ||
         Visualizer != other.Visualizer ||
         VisualizerColor != other.VisualizerColor ||
         Accent != other.Accent;
 
-    private static WidgetSettings NormalizeWidget(WidgetSettings? widget, WidgetSide defaultSide) =>
-        widget is null ? new() { Side = defaultSide }
+    private static WidgetSettings NormalizeWidget(WidgetSettings? widget, WidgetSide defaultSide, bool enabled = true) =>
+        widget is null ? new() { Side = defaultSide, Enabled = enabled }
         : Enum.IsDefined(widget.MaxSize) ? widget : widget with { MaxSize = WidgetSize.Full };
 
     private static bool SameMonitors(IReadOnlyDictionary<string, MonitorSettings> a, IReadOnlyDictionary<string, MonitorSettings> b) =>

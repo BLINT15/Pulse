@@ -26,7 +26,7 @@ internal sealed unsafe partial class TrayIcon : IDisposable
     private const int NIN_BALLOONUSERCLICK = 0x0405;
     private const uint NIM_ADD = 0, NIM_MODIFY = 1, NIM_DELETE = 2, NIM_SETVERSION = 4;
     private const uint NIF_MESSAGE = 0x1, NIF_ICON = 0x2, NIF_TIP = 0x4, NIF_INFO = 0x10, NIF_SHOWTIP = 0x80;
-    private const uint NIIF_WARNING = 0x2, NIIF_RESPECT_QUIET_TIME = 0x80;
+    private const uint NIIF_INFO = 0x1, NIIF_WARNING = 0x2, NIIF_NOSOUND = 0x10, NIIF_RESPECT_QUIET_TIME = 0x80;
     private const uint NOTIFYICON_VERSION_4 = 4;
     private const uint MF_STRING = 0x0, MF_SEPARATOR = 0x800;
     private const uint TPM_RIGHTBUTTON = 0x2, TPM_RETURNCMD = 0x100, TPM_BOTTOMALIGN = 0x20;
@@ -41,6 +41,7 @@ internal sealed unsafe partial class TrayIcon : IDisposable
     private readonly DispatcherTimer _retry;
     private nint _icon;
     private bool _added;
+    private Action? _notificationClick;
     private int _attempts;
 
     /// <param name="menu">Menu items in order; null draws a separator.</param>
@@ -90,18 +91,23 @@ internal sealed unsafe partial class TrayIcon : IDisposable
     }
 
     /// <summary>
-    /// A notification from the tray icon (a toast on Windows 11; held back during quiet time,
+    /// A warning from the tray icon (a toast on Windows 11; held back during quiet time,
     /// e.g. while a game runs full screen). Clicking it does what clicking the icon does.
     /// </summary>
-    public void ShowWarning(string title, string text)
+    public void ShowWarning(string title, string text) => ShowNotification(title, text, warning: true);
+
+    /// <param name="sound">Off: a silent notification.</param>
+    /// <param name="onClick">What clicking the notification does; null: what clicking the icon does.</param>
+    public void ShowNotification(string title, string text, bool warning, bool sound = true, Action? onClick = null)
     {
         if (!_added)
         {
             Log.Warn($"Tray notification not shown (no tray icon): {title}: {text}");
             return;
         }
+        _notificationClick = onClick;
         var data = NewData(NIF_INFO);
-        data.dwInfoFlags = NIIF_WARNING | NIIF_RESPECT_QUIET_TIME;
+        data.dwInfoFlags = (warning ? NIIF_WARNING : NIIF_INFO) | NIIF_RESPECT_QUIET_TIME | (sound ? 0 : NIIF_NOSOUND);
         text.AsSpan(0, Math.Min(text.Length, 255)).CopyTo(new Span<char>(data.szInfo, 256));
         title.AsSpan(0, Math.Min(title.Length, 63)).CopyTo(new Span<char>(data.szInfoTitle, 64));
         if (!Shell_NotifyIcon(NIM_MODIFY, &data)) Log.Warn($"Tray notification failed: {title}");
@@ -133,8 +139,10 @@ internal sealed unsafe partial class TrayIcon : IDisposable
             {
                 case NIN_SELECT:
                 case NIN_KEYSELECT:
-                case NIN_BALLOONUSERCLICK:
                     Run(_onClick, "click");
+                    break;
+                case NIN_BALLOONUSERCLICK:
+                    Run(_notificationClick ?? _onClick, "notification click");
                     break;
                 case WM_CONTEXTMENU:
                     // Version 4: wParam holds the anchor point in screen coordinates.

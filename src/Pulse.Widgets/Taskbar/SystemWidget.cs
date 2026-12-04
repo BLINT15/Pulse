@@ -5,6 +5,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Pulse.Sensors;
+using Pulse.Sensors.Fps;
 using Pulse.Sensors.Model;
 using Pulse.Taskbar.Hosting;
 using Pulse.Taskbar.Layout;
@@ -34,20 +35,24 @@ public sealed class SystemWidget : IWidgetView, IDisposable
 
     private readonly WidgetContext _context;
     private readonly SensorService _sensors;
+    private readonly FrameRateMonitor? _frames;
     private readonly Action<WidgetActivation> _onActivate;
     private readonly Border _root;
     private readonly SystemStrip _strip;
     private readonly Dispatcher _dispatcher;
     private SensorSnapshot? _pending;
     private int _renderScheduled;
+    private FrameRateReading? _pendingFrames;
+    private int _framesScheduled;
     private WidgetState? _state;
     private long _themeCheckedAt;
     private bool _hovered;
 
-    private SystemWidget(WidgetContext context, SensorService sensors, Action<WidgetActivation> onActivate)
+    private SystemWidget(WidgetContext context, SensorService sensors, FrameRateMonitor? frames, Action<WidgetActivation> onActivate)
     {
         _context = context;
         _sensors = sensors;
+        _frames = frames;
         _onActivate = onActivate;
         _dispatcher = Dispatcher.CurrentDispatcher;
 
@@ -79,10 +84,15 @@ public sealed class SystemWidget : IWidgetView, IDisposable
 
         _sensors.SnapshotReady += OnSnapshot;
         if (_sensors.Latest is { } latest) Render(latest);
+        if (_frames is not null)
+        {
+            _frames.Updated += OnFrames;
+            _strip.Frames = _frames.Latest;
+        }
     }
 
-    public static ModuleDefinition Definition(SensorService sensors, Action<WidgetActivation> onActivate) =>
-        new(Request, ctx => new SystemWidget(ctx, sensors, onActivate));
+    public static ModuleDefinition Definition(SensorService sensors, FrameRateMonitor? frames, Action<WidgetActivation> onActivate) =>
+        new(Request, ctx => new SystemWidget(ctx, sensors, frames, onActivate));
 
     public FrameworkElement Element => _root;
 
@@ -101,6 +111,19 @@ public sealed class SystemWidget : IWidgetView, IDisposable
         Volatile.Write(ref _pending, snapshot);
         if (Interlocked.Exchange(ref _renderScheduled, 1) == 0)
             _dispatcher.BeginInvoke(RenderPending, DispatcherPriority.Normal);
+    }
+
+    // Frame rate timer thread: same coalescing, non-blocking post as the snapshots.
+    private void OnFrames(FrameRateReading? reading)
+    {
+        Volatile.Write(ref _pendingFrames, reading);
+        if (Interlocked.Exchange(ref _framesScheduled, 1) == 0)
+            _dispatcher.BeginInvoke(() =>
+            {
+                Interlocked.Exchange(ref _framesScheduled, 0);
+                _strip.Frames = Volatile.Read(ref _pendingFrames);
+                _strip.InvalidateVisual();
+            }, DispatcherPriority.Normal);
     }
 
     private void RenderPending()
@@ -133,5 +156,9 @@ public sealed class SystemWidget : IWidgetView, IDisposable
     private void UpdateBackground() =>
         _root.Background = _hovered ? _strip.Palette.Hover : _strip.Palette.HitTestable;
 
-    public void Dispose() => _sensors.SnapshotReady -= OnSnapshot;
+    public void Dispose()
+    {
+        _sensors.SnapshotReady -= OnSnapshot;
+        if (_frames is not null) _frames.Updated -= OnFrames;
+    }
 }

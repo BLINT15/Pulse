@@ -148,6 +148,14 @@ public abstract partial class FlyoutWindow : Window
         return t;
     }
 
+    /// <summary>A secondary note that wraps instead of being cut off.</summary>
+    protected TextBlock Note(string text)
+    {
+        var t = Text(text, 11.5, FontWeights.Normal, Palette.Secondary);
+        t.TextWrapping = TextWrapping.Wrap;
+        return t;
+    }
+
     protected Border Card(params UIElement[] children)
     {
         var panel = new StackPanel();

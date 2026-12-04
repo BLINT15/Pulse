@@ -9,6 +9,7 @@ C#, .NET 10, WPF. Munkanév.
 - F2 jelentés (média): [docs/F2-jelentes.md](docs/F2-jelentes.md)
 - F3 jelentés (hang, beállítások, tálcaikon): [docs/F3-jelentes.md](docs/F3-jelentes.md)
 - F4 jelentés (monitoronkénti widgetek, hibatűrés, témák, játékmód, memória): [docs/F4-jelentes.md](docs/F4-jelentes.md)
+- F5 jelentés (riasztások, FPS, Pomodoro, vágólap-előzmények): [docs/F5-jelentes.md](docs/F5-jelentes.md)
 
 ## Build és futtatás
 
@@ -26,6 +27,10 @@ A média widgeten (balra) a gombok vezérlik a lejátszást; a borítóra vagy a
 A hang widgeten (jobbra) a mikrofonra kattintva némíthatsz, máshová kattintva nyílik a hangpanel (kimenetváltás, hangerő); görgetéssel a hangerő változik.
 Mikrofonnémítás bárhonnan: **Ctrl+Alt+Shift+M** (a beállításokban átírható).
 Caps / Num / Scroll Lock vagy Insert lenyomásakor 2 másodpercre jelző jelenik meg annak a monitornak az alján, ahol éppen dolgozol.
+A Pomodoro widgeten (balra) a gomb indítja és megállítja az időzítőt, máshová kattintva nyílik a panel.
+A vágólap widget (jobbra, alapból kikapcsolva) az utolsó kimásolt szövegeket mutatja; egy bejegyzésre kattintva visszamásolja.
+**Riasztások:** ha a videókártya túl forró, vagy fogy a memória vagy a videómemória, a tálcaikon értesítést küld (Beállítások → Riasztások).
+**FPS:** teljes képernyős játék alatt a rendszerwidget a hálózat helyén a képkockasebességet mutatja.
 
 **Ha egy widget hibázik,** csak az tűnik el, és pár másodperc múlva újraindul. Ha 10 percen belül negyedszer is hibázik, kikapcsol (értesítést kapsz), és a beállítások módosításakor vagy a Pulse újraindításakor jön vissza.
 **Játékmód:** teljes képernyős alkalmazás (játék, film) mellett a Pulse ritkábban mér, és visszaadja a nélkülözhető memóriát (az „Általános” oldalon kikapcsolható).

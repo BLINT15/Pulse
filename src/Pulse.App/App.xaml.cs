@@ -6,20 +6,25 @@ using Pulse.App.Services;
 using Pulse.App.Settings;
 using Pulse.App.Widgets;
 using Pulse.Core;
+using Pulse.Core.Clipboard;
 using Pulse.Core.Input;
+using Pulse.Core.Pomodoro;
 using Pulse.Core.Settings;
 using Pulse.Media;
 using Pulse.Media.Audio;
 using Pulse.Sensors;
+using Pulse.Sensors.Fps;
 using Pulse.Sensors.Providers;
 using Pulse.Taskbar;
 using Pulse.Taskbar.Discovery;
 using Pulse.Taskbar.Hosting;
 using Pulse.Taskbar.Layout;
 using Pulse.Widgets.Audio;
+using Pulse.Widgets.Clipboard;
 using Pulse.Widgets.Flyouts;
 using Pulse.Widgets.Media;
 using Pulse.Widgets.Osd;
+using Pulse.Widgets.Pomodoro;
 using Pulse.Widgets.Taskbar;
 using Pulse.Widgets.Theme;
 
@@ -46,6 +51,13 @@ public partial class App : Application
     private FlyoutController<SystemFlyout>? _systemFlyouts;
     private FlyoutController<MediaFlyout>? _mediaFlyouts;
     private FlyoutController<AudioFlyout>? _audioFlyouts;
+    private FlyoutController<PomodoroFlyout>? _pomodoroFlyouts;
+    private FlyoutController<ClipboardFlyout>? _clipboardFlyouts;
+    private PomodoroService? _pomodoro;
+    private ClipboardHistory? _clipboard;
+    private ClipboardWatcher? _clipboardWatcher;
+    private AlertService? _alerts;
+    private FrameRateMonitor? _frameRate;
     private LockKeyWatcher? _lockKeys;
     private OsdPresenter? _osd;
     private HotkeyService? _hotkeys;
@@ -110,10 +122,18 @@ public partial class App : Application
         _visualizer = new AudioVisualizer(media);
         var audio = _audio = new AudioDevices { SwitchCommunications = s.Audio.SwitchCommunications };
         _systemFlyouts = new FlyoutController<SystemFlyout>(
-            () => new SystemFlyout(sensors, ShowDeveloperWindow, () => Shutdown()));
+            () => new SystemFlyout(sensors, _frameRate, ShowDeveloperWindow, () => Shutdown()));
         _mediaFlyouts = new FlyoutController<MediaFlyout>(() => new MediaFlyout(media));
         _audioFlyouts = new FlyoutController<AudioFlyout>(
             () => new AudioFlyout(audio, () => settings.Current.Audio.HiddenOutputs, ToggleMicrophone, () => ShowSettings(SettingsWindow.AudioPage)));
+        var pomodoro = _pomodoro = new PomodoroService(s.Pomodoro);
+        pomodoro.PhaseEnded += t => Dispatcher.BeginInvoke(() => OnPomodoroPhaseEnded(t));
+        _pomodoroFlyouts = new FlyoutController<PomodoroFlyout>(
+            () => new PomodoroFlyout(pomodoro, () => settings.Current.Pomodoro, () => ShowSettings(SettingsWindow.PomodoroPage)));
+        var clipboard = _clipboard = new ClipboardHistory(s.Clipboard.MaxItems);
+        _clipboardFlyouts = new FlyoutController<ClipboardFlyout>(
+            () => new ClipboardFlyout(clipboard, text => _clipboardWatcher?.SetText(text) == true, () => ShowSettings(SettingsWindow.ClipboardPage)));
+        Safely("clipboard history", () => ApplyClipboard(s));
 
         _manager = new TaskbarManager(ModulesFor);
         _manager.ModuleFaulted += (decision, _) => Dispatcher.BeginInvoke(() => OnWidgetFault(decision));
@@ -144,6 +164,10 @@ public partial class App : Application
             ToggleMicrophone: ToggleMicrophone,
             ShowMicrophone: ShowMicrophoneIndicator,
             ShowSettings: page => ShowSettings(page),
+            Pomodoro: PomodoroCommand,
+            Alerts: AlertsCommand,
+            Clipboard: ClipboardCommand,
+            Fps: FpsCommand,
             GameMode: arg =>
             {
                 if (_gameMode is null) return "game mode: not running";
@@ -169,10 +193,18 @@ public partial class App : Application
             new TrayCommand("Kilépés", () => Shutdown()),
         ]));
 
+        Safely("alerts", () => _alerts = new AlertService(sensors, s.Alerts, (_, title, text) =>
+            Dispatcher.BeginInvoke(() => _tray?.ShowNotification(title, text, warning: true, onClick: () => ShowSettings(SettingsWindow.AlertsPage)))));
+
         if (HasFlag("--dev")) ShowDeveloperWindow();
         if (HasFlag("--settings")) ShowSettings();
 
         _sensors.Start();
+        Safely("frame rate", () =>
+        {
+            _frameRate = new FrameRateMonitor();
+            _frameRate.Configure(s.Fps.Enabled, s.Fps.OnlyFullscreen);
+        });
         // The session manager is requested off the UI thread: its events come on the thread pool anyway.
         _ = Task.Run(media.StartAsync);
         _visualizer.Start();
@@ -200,13 +232,18 @@ public partial class App : Application
         var modules = new List<ModuleDefinition>();
         // Clicks arrive on the taskbar UI thread; the flyouts live on the main UI thread.
         if (s.SystemWidget.Enabled && monitor.Shows(WidgetIds.System))
-            modules.Add(Placed(SystemWidget.Definition(_sensors!, a => Dispatcher.BeginInvoke(() => _systemFlyouts!.Toggle(a))), s.SystemWidget));
+            modules.Add(Placed(SystemWidget.Definition(_sensors!, _frameRate, a => Dispatcher.BeginInvoke(() => _systemFlyouts!.Toggle(a))), s.SystemWidget));
         if (s.MediaWidget.Enabled && monitor.Shows(WidgetIds.Media))
             modules.Add(Placed(MediaWidget.Definition(_media!, _visualizer!, a => Dispatcher.BeginInvoke(() => _mediaFlyouts!.Toggle(a)),
                 new MediaWidgetOptions(s.Visualizer, s.VisualizerColor == AccentSource.Cover)), s.MediaWidget));
         if (s.AudioWidget.Enabled && monitor.Shows(WidgetIds.Audio))
             modules.Add(Placed(AudioWidget.Definition(_audio!, a => Dispatcher.BeginInvoke(() => _audioFlyouts!.Toggle(a)),
                 () => Dispatcher.BeginInvoke(ToggleMicrophone)), s.AudioWidget));
+        if (s.PomodoroWidget.Enabled && monitor.Shows(WidgetIds.Pomodoro))
+            modules.Add(Placed(PomodoroWidget.Definition(_pomodoro!, a => Dispatcher.BeginInvoke(() => _pomodoroFlyouts!.Toggle(a)),
+                () => Dispatcher.BeginInvoke(_pomodoro!.Toggle)), s.PomodoroWidget));
+        if (s.ClipboardWidget.Enabled && monitor.Shows(WidgetIds.Clipboard))
+            modules.Add(Placed(ClipboardWidget.Definition(_clipboard!, a => Dispatcher.BeginInvoke(() => _clipboardFlyouts!.Toggle(a))), s.ClipboardWidget));
         if (_spike) modules.Add(SpikeWidget.Definition);
         return modules;
     }
@@ -220,6 +257,8 @@ public partial class App : Application
             "system" => "Rendszer",
             "media" => "Lejátszás",
             "audio" => "Hang",
+            "pomodoro" => "Pomodoro",
+            "clipboard" => "Vágólap",
             _ => decision.ModuleId,
         };
         _tray?.ShowWarning($"A {name} widget kikapcsolt",
@@ -252,6 +291,138 @@ public partial class App : Application
         if (now.LockKeys != old.LockKeys) Safely("lock keys", () => ApplyLockKeys(now));
         if (now.Audio.MicMuteHotkey != old.Audio.MicMuteHotkey) Safely("hotkeys", () => ApplyHotkeys(now));
         if (now.QuietInFullscreen != old.QuietInFullscreen) ApplyGameMode(entering: false);
+        if (now.Pomodoro != old.Pomodoro) _pomodoro?.Configure(now.Pomodoro);
+        if (now.Alerts != old.Alerts) _alerts?.Configure(now.Alerts);
+        if (now.Fps != old.Fps) _frameRate?.Configure(now.Fps.Enabled, now.Fps.OnlyFullscreen);
+        if (now.Clipboard != old.Clipboard || now.ClipboardWidget.Enabled != old.ClipboardWidget.Enabled) Safely("clipboard history", () => ApplyClipboard(now));
+    }
+
+    /// <summary>
+    /// The clipboard is only watched while its widget is enabled; turning it off also forgets
+    /// what was recorded (the history lives in memory only).
+    /// </summary>
+    private void ApplyClipboard(PulseSettings s)
+    {
+        if (_clipboard is null) return;
+        _clipboard.Capacity = s.Clipboard.MaxItems;
+        if (s.ClipboardWidget.Enabled && _clipboardWatcher is null)
+        {
+            _clipboardWatcher = new ClipboardWatcher(_clipboard);
+        }
+        else if (!s.ClipboardWidget.Enabled && _clipboardWatcher is not null)
+        {
+            _clipboardWatcher.Dispose();
+            _clipboardWatcher = null;
+            _clipboard.Clear();
+            Log.Info("Clipboard history: turned off, history cleared");
+        }
+    }
+
+    /// <summary>Main UI thread: a Pomodoro phase ran out. A notification says what comes next.</summary>
+    private void OnPomodoroPhaseEnded(PomodoroTransition t)
+    {
+        var p = _settings?.Current.Pomodoro ?? new PomodoroSettings();
+        var state = _pomodoro?.State;
+        string title, text;
+        if (t.Ended == PomodoroPhase.Focus)
+        {
+            bool longBreak = t.Next == PomodoroPhase.LongBreak;
+            int minutes = longBreak ? p.LongBreakMinutes : p.ShortBreakMinutes;
+            title = longBreak ? "Kész egy kör: jöhet a hosszú szünet" : "Lejárt a fókuszidő";
+            text = $"Jöhet {minutes} perc {(longBreak ? "hosszú " : "")}szünet" +
+                   (t.NextRunning ? ", a visszaszámlálás már megy." : ". A tálcán indíthatod.") +
+                   (state is { CompletedToday: > 0 } ? $" Ma {state.CompletedToday} fókuszszakasz kész." : "");
+        }
+        else
+        {
+            title = "Vége a szünetnek";
+            text = t.NextRunning
+                ? $"Indul a következő {p.FocusMinutes} perc fókusz."
+                : $"Ha készen állsz, indítsd a következő {p.FocusMinutes} percet a tálcán.";
+        }
+        _tray?.ShowNotification(title, text, warning: false, sound: p.Sound, onClick: OpenPomodoroPanel);
+    }
+
+    /// <summary>Opens the Pomodoro panel next to a visible Pomodoro widget (the main taskbar's first).</summary>
+    private void OpenPomodoroPanel()
+    {
+        if (_manager is null) return;
+        var target = _manager.Status
+            .OrderByDescending(st => st.Info.IsPrimary)
+            .Select(st => (Status: st, Placement: st.Layout?.Placements.FirstOrDefault(p => p.Id == WidgetIds.Pomodoro && p.Rect.Width > 0)))
+            .FirstOrDefault(x => x.Placement is not null);
+        if (target.Placement is { } placement) _pomodoroFlyouts?.ShowAt(placement.Rect, target.Status.Info.Edge);
+        else ShowSettings(SettingsWindow.PomodoroPage);
+    }
+
+    private string PomodoroCommand(string arg)
+    {
+        if (_pomodoro is null) return "pomodoro: not running";
+        switch (arg)
+        {
+            case "": break;
+            case "start": _pomodoro.Start(); break;
+            case "pause": _pomodoro.Pause(); break;
+            case "toggle": _pomodoro.Toggle(); break;
+            case "skip": _pomodoro.Skip(); break;
+            case "reset": _pomodoro.Reset(); break;
+            default: return "usage: pomodoro [start|pause|toggle|skip|reset]";
+        }
+        return _pomodoro.Describe();
+    }
+
+    private string AlertsCommand(string arg)
+    {
+        if (_alerts is null) return "alerts: not running";
+        if (arg.StartsWith("test", StringComparison.OrdinalIgnoreCase))
+        {
+            // Shows what a notification looks like, with made-up numbers; nothing is evaluated.
+            var kind = Enum.TryParse<Pulse.Core.Alerts.AlertKind>(arg[4..].Trim(), ignoreCase: true, out var k) ? k : Pulse.Core.Alerts.AlertKind.GpuTemperature;
+            var sample = new Pulse.Core.Alerts.AlertEvent(kind, kind is Pulse.Core.Alerts.AlertKind.Memory or Pulse.Core.Alerts.AlertKind.GpuMemory ? 93 : 88, 85, TimeSpan.FromSeconds(16));
+            var (title, text) = AlertService.Describe(sample, _sensors?.Latest);
+            Dispatcher.BeginInvoke(() => _tray?.ShowNotification("[próba] " + title, text, warning: true, onClick: () => ShowSettings(SettingsWindow.AlertsPage)));
+            return $"test notification: {title}";
+        }
+        return arg == "" ? _alerts.Describe() : "usage: alerts [test GpuTemperature|Memory|GpuMemory]";
+    }
+
+    /// <summary>Control pipe: "fps" reports; "fps target &lt;pid&gt;" measures that process (test), "fps target auto" the app in front.</summary>
+    private string FpsCommand(string arg)
+    {
+        if (_frameRate is null) return "fps: not running";
+        var parts = arg.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 2 && parts[0] == "diag")
+        {
+            _frameRate.Diagnose = parts[1] == "on";
+        }
+        else if (parts.Length == 2 && parts[0] == "target")
+        {
+            if (parts[1] == "auto") _frameRate.ForceTarget(0);
+            else if (int.TryParse(parts[1], out int pid) && pid > 0) _frameRate.ForceTarget(pid);
+            else return "usage: fps [target <pid>|auto|diag on|off]";
+        }
+        else if (arg != "")
+        {
+            return "usage: fps [target <pid>|auto|diag on|off]";
+        }
+        return _frameRate.Describe();
+    }
+
+    /// <summary>Control pipe: never prints the copied texts themselves.</summary>
+    private string ClipboardCommand(string arg)
+    {
+        if (_clipboard is null) return "clipboard: not running";
+        switch (arg)
+        {
+            case "": break;
+            case "pause": _clipboard.Paused = true; break;
+            case "resume": _clipboard.Paused = false; break;
+            case "clear": _clipboard.Clear(); break;
+            default: return "usage: clipboard [pause|resume|clear]";
+        }
+        var items = _clipboard.Items;
+        return $"clipboard history: {(_clipboardWatcher is null ? "off" : _clipboard.Paused ? "paused" : "recording")}, " +
+               $"{items.Count}/{_clipboard.Capacity} entries, {items.Sum(i => i.Text.Length)} characters";
     }
 
     /// <summary>
@@ -367,7 +538,8 @@ public partial class App : Application
             MicHotkeyProblem: () => _hotkeys?.Problem(MicMuteHotkey),
             PreviewLockKey: key => Log.Debug("Lock keys preview: " + ShowLockKey(key, null)),
             OpenLogs: OpenLogs,
-            ShowDeveloperWindow: ShowDeveloperWindow));
+            ShowDeveloperWindow: ShowDeveloperWindow,
+            TestAlert: () => Log.Info("Settings: " + AlertsCommand("test"))));
         _settingsWindow.Closed += (_, _) => _settingsWindow = null;
         _settingsWindow.ShowPage(page);
         _settingsWindow.Show();
@@ -408,6 +580,8 @@ public partial class App : Application
             "media" => _mediaFlyouts!.ShowAt,
             "audio" => _audioFlyouts!.ShowAt,
             "system" => _systemFlyouts!.ShowAt,
+            "pomodoro" => _pomodoroFlyouts!.ShowAt,
+            "clipboard" => _clipboardFlyouts!.ShowAt,
             _ => null,
         };
         if (show is null) return $"{id} has no flyout";
@@ -441,6 +615,8 @@ public partial class App : Application
         _systemFlyouts?.Hide();
         _mediaFlyouts?.Hide();
         _audioFlyouts?.Hide();
+        _pomodoroFlyouts?.Hide();
+        _clipboardFlyouts?.Hide();
     }
 
     protected override void OnExit(ExitEventArgs e)
@@ -453,6 +629,10 @@ public partial class App : Application
         _systemEvents?.Dispose();
         _manager?.Dispose();
         _lockKeys?.Dispose();
+        _alerts?.Dispose();
+        _frameRate?.Dispose();
+        _pomodoro?.Dispose();
+        _clipboardWatcher?.Dispose();
         _osd?.Hide();
         _audio?.Dispose();
         _visualizer?.Dispose();

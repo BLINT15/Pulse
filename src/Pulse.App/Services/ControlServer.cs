@@ -26,7 +26,11 @@ internal sealed record ControlHooks(
     Action ToggleMicrophone,
     Func<int?, string> ShowMicrophone,
     Action<int> ShowSettings,
-    Func<string, string> GameMode);
+    Func<string, string> GameMode,
+    Func<string, string> Pomodoro,
+    Func<string, string> Alerts,
+    Func<string, string> Clipboard,
+    Func<string, string> Fps);
 
 /// <summary>
 /// Local control channel (named pipe, current user only) so the app can be driven from a
@@ -146,6 +150,21 @@ internal sealed partial class ControlServer : IDisposable
                 return _hooks.GameMode(arg);
             case "faults":
                 return _manager.Health.Describe(DateTime.UtcNow);
+            case "pomodoro":
+                return Application.Current.Dispatcher.Invoke(() => _hooks.Pomodoro(arg),
+                    System.Windows.Threading.DispatcherPriority.Normal, CancellationToken.None, TimeSpan.FromSeconds(5));
+            case "pomodoro-flyout":
+                return ShowFlyout("pomodoro", arg);
+            case "alerts":
+                // alerts: state and values; alerts test <kind>: a sample notification (made-up numbers).
+                return _hooks.Alerts(string.Join(' ', parts.Skip(1)).ToLowerInvariant());
+            case "clipboard":
+                return Application.Current.Dispatcher.Invoke(() => _hooks.Clipboard(arg),
+                    System.Windows.Threading.DispatcherPriority.Normal, CancellationToken.None, TimeSpan.FromSeconds(5));
+            case "clipboard-flyout":
+                return ShowFlyout("clipboard", arg);
+            case "fps":
+                return _hooks.Fps(string.Join(' ', parts.Skip(1)).ToLowerInvariant());
             case "cpu-metric":
                 if (arg is "utility" or "time")
                     _sensors.CpuMetric = arg == "time" ? CpuMetric.Time : CpuMetric.Utility;
@@ -249,7 +268,8 @@ internal sealed partial class ControlServer : IDisposable
                 return "bye";
             default:
                 return "commands: ping | status | perf [threads|memory|gc] | sensors | cpu-metric [utility|time] | flyout [taskbar#] | " +
-                       "media-flyout [taskbar#] | audio-flyout [taskbar#] | flyout-hide | audio | audio-default i | audio-volume 0-100 | mic-toggle | " +
+                       "media-flyout [taskbar#] | audio-flyout [taskbar#] | pomodoro-flyout [taskbar#] | clipboard-flyout [taskbar#] | flyout-hide | " +
+                       "pomodoro [start|pause|toggle|skip|reset] | alerts [test <kind>] | clipboard [pause|resume|clear] | fps [target <pid>|auto|diag on|off] | audio | audio-default i | audio-volume 0-100 | mic-toggle | " +
                        "fault <widget> post|render|apply | faults | game-mode [on|off|auto] | settings [page#] | settings-get | settings-set path json | autostart [on|off] | media | media-toggle | media-next | media-prev | media-seek s | viz | " +
                        "viz-force [on|off] | viz-device-change | keys | osd [caps|num|scroll|insert|mic] [taskbar#] | rebuild | reprobe | freeze-taskbar [s] | freeze-main [s] | exit";
         }

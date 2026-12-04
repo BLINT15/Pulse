@@ -24,7 +24,8 @@ internal sealed record SettingsServices(
     Func<string?> MicHotkeyProblem,
     Action<LockKey> PreviewLockKey,
     Action OpenLogs,
-    Action ShowDeveloperWindow);
+    Action ShowDeveloperWindow,
+    Action TestAlert);
 
 /// <summary>
 /// Pulse's settings, in the look of Windows 11 Settings (the built-in Fluent theme, Mica).
@@ -36,6 +37,10 @@ internal sealed class SettingsWindow : Window
 
     /// <summary>Index of the "Hang" page (the audio panel's settings button opens it).</summary>
     public const int AudioPage = 4;
+
+    public const int AlertsPage = 5;
+    public const int PomodoroPage = 6;
+    public const int ClipboardPage = 7;
 
     private readonly SettingsServices _services;
     private readonly ListBox _nav = new();
@@ -64,6 +69,9 @@ internal sealed class SettingsWindow : Window
             ("\uE8D6", "Média", BuildMedia),
             ("\uE765", "Billentyűjelző", BuildKeys),
             ("\uE767", "Hang", BuildAudio),
+            ("\uEA8F", "Riasztások", BuildAlerts),
+            ("\uE916", "Pomodoro", BuildPomodoro),
+            ("\uE77F", "Vágólap", BuildClipboard),
             ("\uE946", "Névjegy és napló", BuildAbout),
         ];
 
@@ -231,6 +239,23 @@ internal sealed class SettingsWindow : Window
             "Ha teljes képernyős alkalmazás (játék, vetítés, film) van elöl, a Pulse legfeljebb 5 másodpercenként mér, ritkábban figyeli a tálcát, " +
             "és felszabadítja a nélkülözhető memóriát. A hangvizualizáció ilyenkor mindig szünetel.",
             Switch(Current.QuietInFullscreen, on => Change(s => s with { QuietInFullscreen = on }))));
+
+        var fps = Current.Fps;
+        var fpsScope = Choice([(true, "Csak teljes képernyőn"), (false, "Bármelyik alkalmazásnál")], fps.OnlyFullscreen,
+            v => Change(s => s with { Fps = s.Fps with { OnlyFullscreen = v } }));
+        fpsScope.MinWidth = 180;
+        fpsScope.IsEnabled = fps.Enabled;
+        var fpsToggle = Switch(fps.Enabled, on =>
+        {
+            Change(s => s with { Fps = s.Fps with { Enabled = on } });
+            fpsScope.IsEnabled = on;
+        });
+        fpsToggle.Margin = new Thickness(16, 0, 0, 0);
+        var fpsRow = new StackPanel { Orientation = Orientation.Horizontal };
+        fpsRow.Children.Add(fpsScope);
+        fpsRow.Children.Add(fpsToggle);
+        panel.Children.Add(Card("\uEC4A", "Képkockasebesség (FPS)",
+            "Az elöl lévő játék FPS-e a rendszerwidgeten (a hálózat helyén) és a rendszerpanelen. Rendszergazdai jog nem kell.", fpsRow));
         return panel;
     }
 
@@ -238,7 +263,7 @@ internal sealed class SettingsWindow : Window
     {
         var panel = new StackPanel();
         panel.Children.Add(Note("A „bal oldal” a tálca ikonjai elé, a „jobb oldal” mögéjük, a tálcasarok mellé kerül. " +
-                                "Ha szűkös a hely, előbb a hang-, aztán a rendszer-, végül a médiawidget megy kisebbre."));
+                                "Ha szűkös a hely, előbb a hang-, aztán a Pomodoro-, majd a rendszerwidget megy kisebbre; a vágólap ikonja és a médiawidget marad legtovább."));
 
         panel.Children.Add(WidgetCard("\uE9D9", "Rendszer", "Processzor, videókártya, memória és hálózat.",
             s => s.SystemWidget, (s, w) => s with { SystemWidget = w }));
@@ -246,6 +271,10 @@ internal sealed class SettingsWindow : Window
             s => s.MediaWidget, (s, w) => s with { MediaWidget = w }));
         panel.Children.Add(WidgetCard("\uE767", "Hang", "A hangkimenet és a mikrofon, gyors váltással.",
             s => s.AudioWidget, (s, w) => s with { AudioWidget = w }));
+        panel.Children.Add(WidgetCard("\uE916", "Pomodoro", "Fókusz- és szünetidőzítő; részletek a Pomodoro oldalon.",
+            s => s.PomodoroWidget, (s, w) => s with { PomodoroWidget = w }));
+        panel.Children.Add(WidgetCard("\uE77F", "Vágólap", "A legutóbb kimásolt szövegek egy kattintásra. Kikapcsolva a Pulse nem figyeli a vágólapot.",
+            s => s.ClipboardWidget, (s, w) => s with { ClipboardWidget = w }));
 
         panel.Children.Add(Group("Monitorok"));
         panel.Children.Add(Note("Monitoronként kikapcsolhatod a widgeteket, vagy csak egyeseket hagyhatsz el; " +
@@ -352,6 +381,85 @@ internal sealed class SettingsWindow : Window
         return panel;
     }
 
+    private UIElement BuildAlerts()
+    {
+        var panel = new StackPanel();
+        var a = Current.Alerts;
+        panel.Children.Add(Card("\uEA8F", "Riasztások",
+            "Értesítés, ha egy érték 15 másodpercnél tovább a határ fölött marad. Ugyanarról legfeljebb 10 percenként szól. " +
+            "Teljes képernyős játék alatt és „Ne zavarjanak” módban a Windows visszatartja az értesítést.",
+            Switch(a.Enabled, on =>
+            {
+                Change(s => s with { Alerts = s.Alerts with { Enabled = on } });
+                ShowPage(keepScroll: true);
+            })));
+
+        panel.Children.Add(Group("Mire figyeljen"));
+        panel.Children.Add(AlertCard("\uE9CA", "A videókártya hőfoka", "A Feladatkezelőben is látható GPU-hőmérséklet.",
+            s => s.Alerts.GpuTemperature, (s, r) => s with { Alerts = s.Alerts with { GpuTemperature = r } }, [75, 80, 85, 90, 95], "°C"));
+        panel.Children.Add(AlertCard("\uE964", "Memória", "A foglalt memória a teljes RAM arányában.",
+            s => s.Alerts.Memory, (s, r) => s with { Alerts = s.Alerts with { Memory = r } }, [80, 85, 90, 95], "%"));
+        panel.Children.Add(AlertCard("\uEEA1", "Videómemória", "A videókártya saját memóriájának foglaltsága; ha betelik, a játékok akadozhatnak.",
+            s => s.Alerts.GpuMemory, (s, r) => s with { Alerts = s.Alerts with { GpuMemory = r } }, [80, 85, 90, 95], "%"));
+
+        var test = Button("Próbaértesítés", _services.TestAlert);
+        panel.Children.Add(Card("\uE7BA", "Így néz ki", "Egy kitalált értékekkel készült értesítés, hogy lásd, hol és hogyan jelenik meg.", test));
+        return panel;
+    }
+
+    private UIElement BuildPomodoro()
+    {
+        var panel = new StackPanel();
+        var p = Current.Pomodoro;
+        panel.Children.Add(Note("A tálcán a lejátszás gomb indítja és állítja meg az időzítőt, a widget többi része a Pomodoro-panelt nyitja. " +
+                                "Minden szakasz végén értesítés jön."));
+
+        panel.Children.Add(Group("Időtartamok"));
+        panel.Children.Add(Card("\uE916", "Fókusz", null,
+            Choice(Minutes([15, 20, 25, 30, 40, 45, 50, 60]), Nearest([15, 20, 25, 30, 40, 45, 50, 60], p.FocusMinutes),
+                v => Change(s => s with { Pomodoro = s.Pomodoro with { FocusMinutes = v } }))));
+        panel.Children.Add(Card("\uE916", "Rövid szünet", null,
+            Choice(Minutes([3, 5, 10]), Nearest([3, 5, 10], p.ShortBreakMinutes),
+                v => Change(s => s with { Pomodoro = s.Pomodoro with { ShortBreakMinutes = v } }))));
+        panel.Children.Add(Card("\uE916", "Hosszú szünet", null,
+            Choice(Minutes([10, 15, 20, 30]), Nearest([10, 15, 20, 30], p.LongBreakMinutes),
+                v => Change(s => s with { Pomodoro = s.Pomodoro with { LongBreakMinutes = v } }))));
+        panel.Children.Add(Card("\uE81C", "Hosszú szünet ennyi fókusz után", null,
+            Choice(new[] { 2, 3, 4, 5, 6 }.Select(n => (n, $"{n} fókuszszakasz után")).ToList(), Nearest([2, 3, 4, 5, 6], p.LongBreakEvery),
+                v => Change(s => s with { Pomodoro = s.Pomodoro with { LongBreakEvery = v } }))));
+
+        panel.Children.Add(Group("Indulás és jelzés"));
+        panel.Children.Add(Card("\uE768", "A szünet magától indul", "A fókuszidő végén azonnal indul a szünet visszaszámlálása.",
+            Switch(p.AutoStartBreaks, on => Change(s => s with { Pomodoro = s.Pomodoro with { AutoStartBreaks = on } }))));
+        panel.Children.Add(Card("\uE768", "A fókusz magától indul", "Kikapcsolva a szünet után a Pulse megvárja, hogy elindítsd a következő fókuszt.",
+            Switch(p.AutoStartFocus, on => Change(s => s with { Pomodoro = s.Pomodoro with { AutoStartFocus = on } }))));
+        panel.Children.Add(Card("\uE767", "Hang az értesítésnél", "A Windows értesítési hangja szól a szakaszok végén.",
+            Switch(p.Sound, on => Change(s => s with { Pomodoro = s.Pomodoro with { Sound = on } }))));
+        return panel;
+    }
+
+    private UIElement BuildClipboard()
+    {
+        var panel = new StackPanel();
+        var c = Current.Clipboard;
+        bool on = Current.ClipboardWidget.Enabled;
+        panel.Children.Add(Card("\uE77F", "Vágólap-előzmények",
+            "A Pulse megjegyzi a legutóbb kimásolt szövegeket, és a tálca vágólap-ikonjára kattintva bármelyiket visszamásolhatod. " +
+            "Csak a memóriában tárolja (lemezre semmit nem ír), a Pulse bezárásakor vagy kikapcsoláskor törlődik. " +
+            "A jelszókezelők által megjelölt másolatokat kihagyja.",
+            Switch(on, value =>
+            {
+                Change(s => s with { ClipboardWidget = s.ClipboardWidget with { Enabled = value } });
+                ShowPage(keepScroll: true);
+            })));
+        var count = Choice([(10, "10 szöveg"), (25, "25 szöveg"), (50, "50 szöveg")], c.MaxItems,
+            v => Change(s => s with { Clipboard = s.Clipboard with { MaxItems = v } }));
+        count.IsEnabled = on;
+        panel.Children.Add(Card("\uE81C", "Legfeljebb ennyit őrizzen meg", "A régebbiek a lista végéről kiesnek.", count));
+        panel.Children.Add(Note("Képeket és fájlokat nem rögzít. A Windows saját vágólap-előzményei (Win+V) ettől függetlenül működnek."));
+        return panel;
+    }
+
     private UIElement BuildAbout()
     {
         var panel = new StackPanel();
@@ -402,12 +510,44 @@ internal sealed class SettingsWindow : Window
         return Card(glyph, title, description, row);
     }
 
+    /// <summary>An alert: on or off, and its threshold.</summary>
+    private Border AlertCard(string glyph, string title, string description,
+        Func<PulseSettings, AlertRule> get, Func<PulseSettings, AlertRule, PulseSettings> set, int[] thresholds, string unit)
+    {
+        var rule = get(Current);
+        bool allOn = Current.Alerts.Enabled;
+        var threshold = Choice(thresholds.Select(t => (t, $"{t} {unit} fölött")).ToList(), Nearest(thresholds, (int)Math.Round(rule.Threshold)),
+            v => Change(s => set(s, get(s) with { Threshold = v })));
+        threshold.MinWidth = 140;
+        threshold.IsEnabled = allOn && rule.Enabled;
+        var toggle = Switch(rule.Enabled, on =>
+        {
+            Change(s => set(s, get(s) with { Enabled = on }));
+            threshold.IsEnabled = on && Current.Alerts.Enabled;
+        });
+        toggle.Margin = new Thickness(16, 0, 0, 0);
+        toggle.IsEnabled = allOn;
+        var row = new StackPanel { Orientation = Orientation.Horizontal };
+        row.Children.Add(threshold);
+        row.Children.Add(toggle);
+        return Card(glyph, title, description, row);
+    }
+
+    private static List<(int Value, string Text)> Minutes(int[] values) => values.Select(v => (v, $"{v} perc")).ToList();
+
+    /// <summary>The option closest to a value set elsewhere (by hand in the file, or an older default).</summary>
+    private static int Nearest(int[] options, int value) => options.MinBy(o => Math.Abs(o - value));
+
     /// <summary>A monitor: widgets on or off, and which of the (enabled) widgets it shows.</summary>
     private Border MonitorCard(string name, string title, string detail)
     {
         var monitor = Current.Monitor(name);
         var widgets = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
-        foreach (var (id, label) in new[] { (WidgetIds.System, "Rendszer"), (WidgetIds.Media, "Média"), (WidgetIds.Audio, "Hang") })
+        foreach (var (id, label) in new[]
+                 {
+                     (WidgetIds.System, "Rendszer"), (WidgetIds.Media, "Média"), (WidgetIds.Audio, "Hang"),
+                     (WidgetIds.Pomodoro, "Pomodoro"), (WidgetIds.Clipboard, "Vágólap"),
+                 })
         {
             bool globallyOn = Current.Widget(id).Enabled;
             var box = Check(label, !monitor.HiddenWidgets.Contains(id), on =>
@@ -416,7 +556,7 @@ internal sealed class SettingsWindow : Window
                     HiddenWidgets = on ? m.HiddenWidgets.Where(h => h != id).ToArray() : [.. m.HiddenWidgets, id],
                 })));
             box.IsEnabled = monitor.Enabled && globallyOn;
-            box.MinWidth = 96; // three in a row next to the switch
+            box.MinWidth = 96; // three in a row next to the switch, the rest below
             box.Margin = new Thickness(0, 0, 8, 0);
             if (!globallyOn) box.ToolTip = "Ez a widget mindenhol ki van kapcsolva (fent).";
             widgets.Children.Add(box);

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Media;
 using Pulse.Sensors;
+using Pulse.Sensors.Fps;
 using Pulse.Taskbar.Layout;
 using Pulse.Widgets.Theme;
 
@@ -38,6 +39,9 @@ internal sealed class SystemStrip : FrameworkElement
     public double? Down { get; set; }
     public double? Up { get; set; }
 
+    /// <summary>While a game runs: its frame rate takes the network's place.</summary>
+    public FrameRateReading? Frames { get; set; }
+
     protected override void OnRender(DrawingContext dc)
     {
         double h = ActualHeight;
@@ -57,7 +61,8 @@ internal sealed class SystemStrip : FrameworkElement
         DrawMeter(dc, x, meter, h, "CPU", Cpu, full, pixelsPerDip); x += meter + gap;
         DrawMeter(dc, x, meter, h, "GPU", Gpu, full, pixelsPerDip); x += meter + gap;
         DrawMeter(dc, x, meter, h, "RAM", Ram, full, pixelsPerDip); x += meter + gap;
-        if (full) DrawNet(dc, x, FullNet, h, pixelsPerDip);
+        if (full && Frames is { } frames) DrawFrames(dc, x, frames, h, pixelsPerDip);
+        else if (full) DrawNet(dc, x, FullNet, h, pixelsPerDip);
     }
 
     private void DrawMeter(DrawingContext dc, double x, double width, double h, string label, double? value, bool full, double ppd)
@@ -97,6 +102,16 @@ internal sealed class SystemStrip : FrameworkElement
         dc.DrawRectangle(Palette.Normal, null, new Rect(x - 4, top + 4, 2, down.Height - 8));
         dc.DrawRectangle(Palette.Send, null, new Rect(x - 4, top + down.Height + 2, 2, up.Height - 8));
         _ = width;
+    }
+
+    private void DrawFrames(DrawingContext dc, double x, FrameRateReading frames, double h, double ppd)
+    {
+        var fps = Text($"{frames.Fps:0} FPS", ValueFace, 12.5, Palette.Foreground, ppd);
+        var ms = Text($"{Format.Number(frames.FrameTimeMs, 1)} ms", NetFace, 11, Palette.Secondary, ppd);
+        double total = fps.Height + ms.Height - 3;
+        double top = (h - total) / 2;
+        dc.DrawText(fps, new Point(x, top));
+        dc.DrawText(ms, new Point(x, top + fps.Height - 3));
     }
 
     private void DrawIconBars(DrawingContext dc, double h)
