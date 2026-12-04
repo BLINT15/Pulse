@@ -494,12 +494,16 @@ internal sealed class SettingsWindow : Window
         restart.SetResourceReference(StyleProperty, "AccentButtonStyle");
         restart.Margin = new Thickness(8, 0, 0, 0);
         restart.ToolTip = "A Pulse bezárul, feltelepíti az új változatot, és újraindul";
+        var releases = Button("Kiadások", () => OpenUrl($"{UpdateService.RepositoryUrl}/releases"));
+        releases.Margin = new Thickness(8, 0, 0, 0);
+        releases.ToolTip = "A kiadások és az újdonságaik a GitHubon";
         var automatic = Switch(Current.Updates.Automatic, on => Change(s => s with { Updates = s.Updates with { Automatic = on } }));
         automatic.Margin = new Thickness(16, 0, 0, 0);
         automatic.ToolTip = "Automatikus frissítés";
         var row = new StackPanel { Orientation = Orientation.Horizontal };
         row.Children.Add(check);
         row.Children.Add(restart);
+        row.Children.Add(releases);
         row.Children.Add(automatic);
 
         void Refresh()
@@ -745,6 +749,13 @@ internal sealed class SettingsWindow : Window
             Process.Start(new ProcessStartInfo("explorer.exe", $"\"{folder}\"") { UseShellExecute = true });
         }
         catch (Exception ex) { Log.Warn($"Could not open {folder}: {ex.Message}"); }
+    }
+
+    /// <summary>A web page in the default browser.</summary>
+    private static void OpenUrl(string url)
+    {
+        try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
+        catch (Exception ex) { Log.Warn($"Could not open {url}: {ex.Message}"); }
     }
 
     // ---- hotkey recording -----------------------------------------------------------------
