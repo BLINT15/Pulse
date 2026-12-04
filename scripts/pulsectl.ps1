@@ -4,6 +4,8 @@
 .EXAMPLE
   .\scripts\pulsectl.ps1 status
   .\scripts\pulsectl.ps1 freeze-taskbar 8
+  .\scripts\pulsectl.ps1 sensors
+  .\scripts\pulsectl.ps1 flyout 0
 .NOTES
   Keep this file ASCII-only: Windows PowerShell 5.1 reads BOM-less UTF-8 as ANSI.
 #>

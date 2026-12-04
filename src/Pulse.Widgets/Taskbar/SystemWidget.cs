@@ -1,0 +1,136 @@
+using System.Diagnostics;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+using Pulse.Sensors;
+using Pulse.Sensors.Model;
+using Pulse.Taskbar.Hosting;
+using Pulse.Taskbar.Layout;
+using Pulse.Widgets.Theme;
+
+namespace Pulse.Widgets.Taskbar;
+
+/// <summary>A click on a taskbar widget: where it is, so a flyout can open next to it.</summary>
+public sealed record WidgetActivation(WidgetContext Context, RectPx Rect, TaskbarEdge Edge, double Scale);
+
+/// <summary>
+/// CPU / GPU / RAM / network meters on the taskbar. Lives on the taskbar UI thread: receives
+/// snapshots from the sensor thread through a coalescing, non-blocking post.
+/// </summary>
+public sealed class SystemWidget : IWidgetView, IDisposable
+{
+    public static readonly ModuleRequest Request = new(
+        Id: "system",
+        Priority: 20,
+        PreferredZone: ZoneKind.AfterIcons,
+        FullDip: SystemStrip.FullWidth,
+        CompactDip: SystemStrip.CompactWidth,
+        IconDip: SystemStrip.IconWidth);
+
+    private static readonly TimeSpan ThemeCheckInterval = TimeSpan.FromSeconds(5);
+
+    private readonly WidgetContext _context;
+    private readonly SensorService _sensors;
+    private readonly Action<WidgetActivation> _onActivate;
+    private readonly Border _root;
+    private readonly SystemStrip _strip;
+    private readonly Dispatcher _dispatcher;
+    private SensorSnapshot? _pending;
+    private int _renderScheduled;
+    private WidgetState? _state;
+    private long _themeCheckedAt;
+    private bool _hovered;
+
+    private SystemWidget(WidgetContext context, SensorService sensors, Action<WidgetActivation> onActivate)
+    {
+        _context = context;
+        _sensors = sensors;
+        _onActivate = onActivate;
+        _dispatcher = Dispatcher.CurrentDispatcher;
+
+        _strip = new SystemStrip { Palette = Palette.ForTaskbar() };
+        _root = new Border
+        {
+            CornerRadius = new CornerRadius(4),
+            Background = _strip.Palette.HitTestable,
+            Focusable = false,
+            SnapsToDevicePixels = true,
+            UseLayoutRounding = true,
+            Child = _strip,
+        };
+        _themeCheckedAt = Stopwatch.GetTimestamp();
+
+        _root.MouseEnter += (_, _) => { _hovered = true; UpdateBackground(); };
+        _root.MouseLeave += (_, _) => { _hovered = false; UpdateBackground(); };
+        _root.MouseLeftButtonDown += (_, e) =>
+        {
+            _root.Background = _strip.Palette.Pressed;
+            e.Handled = true;
+        };
+        _root.MouseLeftButtonUp += (_, e) =>
+        {
+            UpdateBackground();
+            e.Handled = true;
+            if (_state is { } s) _onActivate(new WidgetActivation(_context, s.Rect, s.Edge, s.Scale));
+        };
+
+        _sensors.SnapshotReady += OnSnapshot;
+        if (_sensors.Latest is { } latest) Render(latest);
+    }
+
+    public static ModuleDefinition Definition(SensorService sensors, Action<WidgetActivation> onActivate) =>
+        new(Request, ctx => new SystemWidget(ctx, sensors, onActivate));
+
+    public FrameworkElement Element => _root;
+
+    public void Apply(WidgetState state)
+    {
+        _state = state;
+        _strip.Level = state.Level;
+        // Display mode keeps 10-14 px text crisp at 100%; at higher scales ideal mode looks better.
+        TextOptions.SetTextFormattingMode(_root, state.Scale <= 1.01 ? TextFormattingMode.Display : TextFormattingMode.Ideal);
+        _strip.InvalidateVisual();
+    }
+
+    // Sensor thread. Never blocks: at most one render is queued at a time.
+    private void OnSnapshot(SensorSnapshot snapshot)
+    {
+        Volatile.Write(ref _pending, snapshot);
+        if (Interlocked.Exchange(ref _renderScheduled, 1) == 0)
+            _dispatcher.BeginInvoke(RenderPending, DispatcherPriority.Normal);
+    }
+
+    private void RenderPending()
+    {
+        Interlocked.Exchange(ref _renderScheduled, 0);
+        if (Volatile.Read(ref _pending) is { } snapshot) Render(snapshot);
+    }
+
+    private void Render(SensorSnapshot s)
+    {
+        if (Stopwatch.GetElapsedTime(_themeCheckedAt) > ThemeCheckInterval)
+        {
+            _themeCheckedAt = Stopwatch.GetTimestamp();
+            var palette = Palette.ForTaskbar();
+            if (!ReferenceEquals(palette, _strip.Palette))
+            {
+                _strip.Palette = palette;
+                UpdateBackground();
+            }
+        }
+
+        _strip.Cpu = s.Cpu?.TotalPercent;
+        _strip.Gpu = s.Gpu?.UtilizationPercent;
+        _strip.Ram = s.Memory?.UsedPercent;
+        _strip.Down = s.Network?.ReceiveBytesPerSec;
+        _strip.Up = s.Network?.SendBytesPerSec;
+        _strip.InvalidateVisual();
+    }
+
+    private void UpdateBackground() =>
+        _root.Background = _hovered ? _strip.Palette.Hover : _strip.Palette.HitTestable;
+
+    public void Dispose() => _sensors.SnapshotReady -= OnSnapshot;
+}

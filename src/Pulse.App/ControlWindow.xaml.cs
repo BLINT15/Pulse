@@ -6,7 +6,7 @@ using Pulse.Taskbar;
 
 namespace Pulse.App;
 
-/// <summary>F0 developer window: status, log and test buttons. Runs on the main UI thread.</summary>
+/// <summary>Developer window: status, log and test buttons. Runs on the main UI thread.</summary>
 public partial class ControlWindow : Window
 {
     private readonly TaskbarManager _manager;
@@ -20,11 +20,8 @@ public partial class ControlWindow : Window
         InitializeComponent();
         _timer = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, (_, _) => Refresh(), Dispatcher);
         _timer.Start();
-        Closed += (_, _) =>
-        {
-            _timer.Stop();
-            Application.Current.Shutdown();
-        };
+        // Closing the developer window only hides the tool; Pulse keeps running on the taskbar.
+        Closed += (_, _) => _timer.Stop();
         Refresh();
     }
 
@@ -106,5 +103,5 @@ public partial class ControlWindow : Window
             Process.Start(new ProcessStartInfo("explorer.exe", $"\"{dir}\"") { UseShellExecute = true });
     }
 
-    private void Exit_Click(object sender, RoutedEventArgs e) => Close();
+    private void Exit_Click(object sender, RoutedEventArgs e) => Application.Current.Shutdown();
 }

@@ -1,9 +1,10 @@
-using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
 using System.Text;
 using System.Windows;
 using Pulse.Core;
+using Pulse.Sensors;
+using Pulse.Sensors.Providers;
 using Pulse.Taskbar;
 
 namespace Pulse.App.Services;
@@ -18,10 +19,20 @@ internal sealed class ControlServer : IDisposable
     public const string EndMarker = "<END>";
 
     private readonly TaskbarManager _manager;
+    private readonly SensorService _sensors;
+    private readonly Func<int, string> _showFlyout;
+    private readonly Action _hideFlyout;
     private readonly CancellationTokenSource _cts = new();
     private Task? _loop;
 
-    public ControlServer(TaskbarManager manager) => _manager = manager;
+    /// <param name="showFlyout">Opens the system flyout at taskbar #i (main UI thread); returns a status line.</param>
+    public ControlServer(TaskbarManager manager, SensorService sensors, Func<int, string> showFlyout, Action hideFlyout)
+    {
+        _manager = manager;
+        _sensors = sensors;
+        _showFlyout = showFlyout;
+        _hideFlyout = hideFlyout;
+    }
 
     public void Start() => _loop = Task.Run(() => LoopAsync(_cts.Token));
 
@@ -55,7 +66,8 @@ internal sealed class ControlServer : IDisposable
     {
         var parts = command.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         string verb = parts.Length > 0 ? parts[0].ToLowerInvariant() : "";
-        int seconds = parts.Length > 1 && int.TryParse(parts[1], out var s) ? Math.Clamp(s, 1, 30) : 8;
+        string arg = parts.Length > 1 ? parts[1].ToLowerInvariant() : "";
+        int seconds = int.TryParse(arg, out var s) ? Math.Clamp(s, 1, 30) : 8;
 
         Log.Info($"Control command: {command}");
         switch (verb)
@@ -65,7 +77,19 @@ internal sealed class ControlServer : IDisposable
             case "status":
                 return _manager.DescribeStatus();
             case "perf":
-                return DescribePerf();
+                return PerfInfo.Describe();
+            case "sensors":
+                return _sensors.Describe();
+            case "cpu-metric":
+                if (arg is "utility" or "time")
+                    _sensors.CpuMetric = arg == "time" ? CpuMetric.Time : CpuMetric.Utility;
+                return $"cpu metric: {_sensors.CpuMetric}";
+            case "flyout":
+                int index = int.TryParse(arg, out var i) ? i : 0;
+                return Application.Current.Dispatcher.Invoke(() => _showFlyout(index), System.Windows.Threading.DispatcherPriority.Normal, CancellationToken.None, TimeSpan.FromSeconds(5));
+            case "flyout-hide":
+                Application.Current.Dispatcher.BeginInvoke(_hideFlyout);
+                return "ok";
             case "rebuild":
                 _manager.RequestRebuild("control pipe");
                 return "ok";
@@ -87,21 +111,9 @@ internal sealed class ControlServer : IDisposable
                 Application.Current.Dispatcher.BeginInvoke(() => Application.Current.Shutdown());
                 return "bye";
             default:
-                return "commands: ping | status | perf | rebuild | reprobe | freeze-taskbar [s] | freeze-main [s] | exit";
+                return "commands: ping | status | perf | sensors | cpu-metric [utility|time] | flyout [taskbar#] | flyout-hide | " +
+                       "rebuild | reprobe | freeze-taskbar [s] | freeze-main [s] | exit";
         }
-    }
-
-    private static string DescribePerf()
-    {
-        using var p = Process.GetCurrentProcess();
-        p.Refresh();
-        var uptime = DateTime.Now - p.StartTime;
-        double cpuPercent = p.TotalProcessorTime.TotalMilliseconds / (uptime.TotalMilliseconds * Environment.ProcessorCount) * 100;
-        return $"uptime={uptime:hh\\:mm\\:ss} cpuTotal={p.TotalProcessorTime.TotalMilliseconds:0} ms " +
-               $"avgCpu={cpuPercent:0.000}% (of all {Environment.ProcessorCount} logical CPUs) " +
-               $"workingSet={p.WorkingSet64 / 1024 / 1024} MB private={p.PrivateMemorySize64 / 1024 / 1024} MB " +
-               $"managedHeap={GC.GetTotalMemory(false) / 1024 / 1024} MB threads={p.Threads.Count} handles={p.HandleCount} " +
-               $"gc0/1/2={GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)}";
     }
 
     public void Dispose()

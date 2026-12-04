@@ -1,7 +1,7 @@
-<Window x:Class="Pulse.App.ControlWindow"
+﻿<Window x:Class="Pulse.App.ControlWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Pulse – F0 kísérleti vezérlő"
+        Title="Pulse – fejlesztői ablak"
         Width="980" Height="680"
         WindowStartupLocation="CenterScreen"
         Background="#1E1E1E" Foreground="#E6E6E6">
@@ -46,7 +46,7 @@
             <Button Content="Fő szál fagyasztása (8 s)" Click="FreezeMain_Click" />
             <Button Content="Explorer újraindítása…" Click="RestartExplorer_Click" />
             <Button Content="Naplómappa" Click="OpenLogs_Click" />
-            <Button Content="Kilépés" Click="Exit_Click" />
+            <Button Content="Pulse leállítása" Click="Exit_Click" />
         </WrapPanel>
 
         <TextBlock Grid.Row="3" x:Name="PerfText" Margin="0,0,0,6" Opacity="0.8" />

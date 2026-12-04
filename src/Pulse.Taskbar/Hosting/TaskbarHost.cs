@@ -73,9 +73,13 @@ internal sealed class TaskbarHost : IDisposable
     public void Dispose()
     {
         _disposing = true;
-        foreach (var (window, _) in _widgets.Values)
+        foreach (var (window, view) in _widgets.Values)
         {
-            try { window.Dispose(); }
+            try
+            {
+                (view as IDisposable)?.Dispose();
+                window.Dispose();
+            }
             catch (Exception ex) { Log.Error("Disposing widget window failed", ex); }
         }
         _widgets.Clear();

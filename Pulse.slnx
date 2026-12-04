@@ -2,9 +2,12 @@
   <Folder Name="/src/">
     <Project Path="src/Pulse.App/Pulse.App.csproj" />
     <Project Path="src/Pulse.Core/Pulse.Core.csproj" />
+    <Project Path="src/Pulse.Sensors/Pulse.Sensors.csproj" />
     <Project Path="src/Pulse.Taskbar/Pulse.Taskbar.csproj" />
+    <Project Path="src/Pulse.Widgets/Pulse.Widgets.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Pulse.Sensors.Tests/Pulse.Sensors.Tests.csproj" />
     <Project Path="tests/Pulse.Taskbar.Tests/Pulse.Taskbar.Tests.csproj" />
   </Folder>
 </Solution>

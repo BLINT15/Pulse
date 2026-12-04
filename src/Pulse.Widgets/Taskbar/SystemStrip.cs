@@ -1,0 +1,122 @@
+using System.Globalization;
+using System.Windows;
+using System.Windows.Media;
+using Pulse.Sensors;
+using Pulse.Taskbar.Layout;
+using Pulse.Widgets.Theme;
+
+namespace Pulse.Widgets.Taskbar;
+
+/// <summary>
+/// Draws the taskbar system meters in a single OnRender pass (cheap: one element, no
+/// per-meter visual tree). Layout depends on the size level the layout engine granted.
+/// </summary>
+internal sealed class SystemStrip : FrameworkElement
+{
+    // Widths in DIPs; must match SystemWidget.Request.
+    public const double FullWidth = 258;
+    public const double CompactWidth = 160;
+    public const double IconWidth = 40;
+
+    private const double Padding = 8;
+    private const double FullMeter = 52;
+    private const double FullNet = 62;
+    private const double FullGap = 8;
+    private const double CompactMeter = 44;
+    private const double CompactGap = 6;
+
+    private static readonly Typeface LabelFace = new(new FontFamily("Segoe UI Variable Text, Segoe UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
+    private static readonly Typeface ValueFace = new(new FontFamily("Segoe UI Variable Display, Segoe UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
+    private static readonly Typeface NetFace = new(new FontFamily("Segoe UI Variable Text, Segoe UI"), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
+
+    public SizeLevel Level { get; set; } = SizeLevel.Full;
+    public Palette Palette { get; set; } = Palette.Dark;
+
+    public double? Cpu { get; set; }
+    public double? Gpu { get; set; }
+    public double? Ram { get; set; }
+    public double? Down { get; set; }
+    public double? Up { get; set; }
+
+    protected override void OnRender(DrawingContext dc)
+    {
+        double h = ActualHeight;
+        if (h <= 0 || Level == SizeLevel.Hidden) return;
+        double pixelsPerDip = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+
+        if (Level == SizeLevel.Icon)
+        {
+            DrawIconBars(dc, h);
+            return;
+        }
+
+        bool full = Level == SizeLevel.Full;
+        double meter = full ? FullMeter : CompactMeter;
+        double gap = full ? FullGap : CompactGap;
+        double x = Padding;
+        DrawMeter(dc, x, meter, h, "CPU", Cpu, full, pixelsPerDip); x += meter + gap;
+        DrawMeter(dc, x, meter, h, "GPU", Gpu, full, pixelsPerDip); x += meter + gap;
+        DrawMeter(dc, x, meter, h, "RAM", Ram, full, pixelsPerDip); x += meter + gap;
+        if (full) DrawNet(dc, x, FullNet, h, pixelsPerDip);
+    }
+
+    private void DrawMeter(DrawingContext dc, double x, double width, double h, string label, double? value, bool full, double ppd)
+    {
+        double labelSize = full ? 10 : 9.5;
+        double valueSize = full ? 14 : 13;
+
+        var labelText = Text(label, LabelFace, labelSize, Palette.Secondary, ppd);
+        var valueText = Text(Format.Percent(value), ValueFace, valueSize, Palette.Foreground, ppd);
+
+        double barHeight = 3;
+        double barY = h - 6 - barHeight / 2;
+        double contentHeight = labelText.Height + valueText.Height - 4;
+        double top = Math.Max(1, (barY - contentHeight) / 2);
+
+        dc.DrawText(labelText, new Point(x, top));
+        dc.DrawText(valueText, new Point(x, top + labelText.Height - 4));
+
+        var track = new Rect(x, barY, width, barHeight);
+        dc.DrawRoundedRectangle(Palette.Track, null, track, 1.5, 1.5);
+        if (value is { } v && v > 0)
+        {
+            var fill = new Rect(x, barY, Math.Max(barHeight, width * Math.Clamp(v / 100, 0, 1)), barHeight);
+            dc.DrawRoundedRectangle(Palette.ForLoad(v), null, fill, 1.5, 1.5);
+        }
+    }
+
+    private void DrawNet(DrawingContext dc, double x, double width, double h, double ppd)
+    {
+        var down = Text("↓ " + Format.RateShort(Down ?? 0), NetFace, 11.5, Palette.Foreground, ppd);
+        var up = Text("↑ " + Format.RateShort(Up ?? 0), NetFace, 11.5, Palette.Foreground, ppd);
+        double total = down.Height + up.Height - 2;
+        double top = (h - total) / 2;
+        dc.DrawText(down, new Point(x, top));
+        dc.DrawText(up, new Point(x, top + down.Height - 2));
+        // Tiny colored ticks so up/down are recognizable at a glance.
+        dc.DrawRectangle(Palette.Normal, null, new Rect(x - 4, top + 4, 2, down.Height - 8));
+        dc.DrawRectangle(Palette.Send, null, new Rect(x - 4, top + down.Height + 2, 2, up.Height - 8));
+        _ = width;
+    }
+
+    private void DrawIconBars(DrawingContext dc, double h)
+    {
+        const double barWidth = 6, gap = 3;
+        double maxHeight = h - 12;
+        double x = Padding;
+        foreach (var value in new[] { Cpu, Gpu, Ram })
+        {
+            var track = new Rect(x, 6, barWidth, maxHeight);
+            dc.DrawRoundedRectangle(Palette.Track, null, track, 2, 2);
+            if (value is { } v && v > 0)
+            {
+                double fillHeight = Math.Max(2, maxHeight * Math.Clamp(v / 100, 0, 1));
+                dc.DrawRoundedRectangle(Palette.ForLoad(v), null, new Rect(x, 6 + maxHeight - fillHeight, barWidth, fillHeight), 2, 2);
+            }
+            x += barWidth + gap;
+        }
+    }
+
+    private static FormattedText Text(string text, Typeface face, double size, Brush brush, double ppd) =>
+        new(text, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, face, size, brush, ppd);
+}

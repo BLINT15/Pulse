@@ -12,5 +12,5 @@ $root = Split-Path -Parent $PSScriptRoot
 dotnet build (Join-Path $root 'Pulse.slnx') -c $Configuration
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-dotnet test (Join-Path $root 'tests\Pulse.Taskbar.Tests') -c $Configuration --no-build
+dotnet test (Join-Path $root 'Pulse.slnx') -c $Configuration --no-build
 exit $LASTEXITCODE
