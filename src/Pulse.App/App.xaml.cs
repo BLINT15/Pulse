@@ -4,12 +4,14 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using Pulse.App.Services;
 using Pulse.App.Settings;
+using Pulse.App.Tools;
 using Pulse.App.Widgets;
 using Pulse.Core;
 using Pulse.Core.Clipboard;
 using Pulse.Core.Input;
 using Pulse.Core.Pomodoro;
 using Pulse.Core.Settings;
+using Pulse.Core.Tools.YouTube;
 using Pulse.Media;
 using Pulse.Media.Audio;
 using Pulse.Sensors;
@@ -27,6 +29,7 @@ using Pulse.Widgets.Osd;
 using Pulse.Widgets.Pomodoro;
 using Pulse.Widgets.Taskbar;
 using Pulse.Widgets.Theme;
+using Pulse.Widgets.Tools;
 
 namespace Pulse.App;
 
@@ -53,6 +56,9 @@ public partial class App : Application
     private FlyoutController<AudioFlyout>? _audioFlyouts;
     private FlyoutController<PomodoroFlyout>? _pomodoroFlyouts;
     private FlyoutController<ClipboardFlyout>? _clipboardFlyouts;
+    private FlyoutController<ToolsFlyout>? _toolsFlyouts;
+    private YouTubeDownloader? _youTube;
+    private YouTubeWindow? _youTubeWindow;
     private PomodoroService? _pomodoro;
     private ClipboardHistory? _clipboard;
     private ClipboardWatcher? _clipboardWatcher;
@@ -134,6 +140,17 @@ public partial class App : Application
         _clipboardFlyouts = new FlyoutController<ClipboardFlyout>(
             () => new ClipboardFlyout(clipboard, text => _clipboardWatcher?.SetText(text) == true, () => ShowSettings(SettingsWindow.ClipboardPage)));
         Safely("clipboard history", () => ApplyClipboard(s));
+        Safely("tools", () =>
+        {
+            var youTube = _youTube = new YouTubeDownloader(new YtDlpInstaller());
+            youTube.Finished += job => Dispatcher.BeginInvoke(() => OnDownloadFinished(job));
+            _ = Task.Run(youTube.CleanUpOldWork);
+            // The toolbar: one tile per tool; a new tool is one more line here.
+            _toolsFlyouts = new FlyoutController<ToolsFlyout>(() => new ToolsFlyout(
+            [
+                new ToolTile("\uE896", "YouTube", () => DownloadStatus(youTube), () => ShowYouTube(), youTube),
+            ]));
+        });
 
         _manager = new TaskbarManager(ModulesFor);
         _manager.ModuleFaulted += (decision, _) => Dispatcher.BeginInvoke(() => OnWidgetFault(decision));
@@ -167,6 +184,7 @@ public partial class App : Application
             Pomodoro: PomodoroCommand,
             Alerts: AlertsCommand,
             Clipboard: ClipboardCommand,
+            YouTube: YouTubeCommand,
             Fps: FpsCommand,
             GameMode: arg =>
             {
@@ -244,6 +262,8 @@ public partial class App : Application
                 () => Dispatcher.BeginInvoke(_pomodoro!.Toggle)), s.PomodoroWidget));
         if (s.ClipboardWidget.Enabled && monitor.Shows(WidgetIds.Clipboard))
             modules.Add(Placed(ClipboardWidget.Definition(_clipboard!, a => Dispatcher.BeginInvoke(() => _clipboardFlyouts!.Toggle(a))), s.ClipboardWidget));
+        if (s.ToolsWidget.Enabled && monitor.Shows(WidgetIds.Tools) && _toolsFlyouts is not null)
+            modules.Add(Placed(ToolsWidget.Definition(_youTube, a => Dispatcher.BeginInvoke(() => _toolsFlyouts.Toggle(a))), s.ToolsWidget));
         if (_spike) modules.Add(SpikeWidget.Definition);
         return modules;
     }
@@ -259,9 +279,11 @@ public partial class App : Application
             "audio" => "Hang",
             "pomodoro" => "Pomodoro",
             "clipboard" => "Vágólap",
+            "tools" => "Eszközök",
             _ => decision.ModuleId,
         };
-        _tray?.ShowWarning($"A {name} widget kikapcsolt",
+        string article = name.Length > 0 && "AÁEÉIÍOÓÖŐUÚÜŰ".Contains(char.ToUpperInvariant(name[0])) ? "Az" : "A";
+        _tray?.ShowWarning($"{article} {name} widget kikapcsolt",
             "Rövid időn belül többször hibázott, ezért kikapcsoltam; a többi widget fut tovább. " +
             "A beállítások módosításakor vagy a Pulse újraindításakor újra próbálkozom. A részletek a naplóban vannak.");
     }
@@ -270,7 +292,8 @@ public partial class App : Application
     {
         Request = module.Request with
         {
-            PreferredZone = widget.Side == WidgetSide.Left ? ZoneKind.BeforeIcons : ZoneKind.AfterIcons,
+            PreferredZone = widget.Side == WidgetSide.Right ? ZoneKind.AfterIcons : ZoneKind.BeforeIcons,
+            NextToIcons = widget.Side == WidgetSide.BesideStart,
             MaxLevel = widget.MaxSize switch
             {
                 WidgetSize.Compact => SizeLevel.Compact,
@@ -423,6 +446,103 @@ public partial class App : Application
         var items = _clipboard.Items;
         return $"clipboard history: {(_clipboardWatcher is null ? "off" : _clipboard.Paused ? "paused" : "recording")}, " +
                $"{items.Count}/{_clipboard.Capacity} entries, {items.Sum(i => i.Text.Length)} characters";
+    }
+
+    // ---- tools ----------------------------------------------------------------------------
+
+    /// <summary>The YouTube tile's status line: how far the downloads are, nothing when idle.</summary>
+    private static string? DownloadStatus(YouTubeDownloader youTube)
+    {
+        if (youTube.OverallProgress is not { } p) return null;
+        int pending = youTube.Jobs.Count(j => !j.IsFinished);
+        return pending > 1 ? $"{p * 100:0}% · {pending} db" : $"{p * 100:0}%";
+    }
+
+    /// <summary>Opens (or brings forward) the YouTube downloader; a link given here fills the link box.</summary>
+    private void ShowYouTube(string? url = null)
+    {
+        if (_settings is null || _youTube is null) return;
+        if (_youTubeWindow is not { IsLoaded: true })
+        {
+            _youTubeWindow = new YouTubeWindow(_settings, _youTube);
+            _youTubeWindow.Closed += (_, _) => _youTubeWindow = null;
+            _youTubeWindow.Show();
+            Log.Info("YouTube window opened");
+        }
+        else if (_youTubeWindow.WindowState == WindowState.Minimized)
+        {
+            _youTubeWindow.WindowState = WindowState.Normal;
+        }
+        if (url is not null) _youTubeWindow.SetLink(url);
+        _youTubeWindow.Activate();
+    }
+
+    /// <summary>Main UI thread: a download ended. Done: a notification that opens the folder; failed: one that opens the window.</summary>
+    private void OnDownloadFinished(DownloadJob job)
+    {
+        switch (job.Status)
+        {
+            case JobStatus.Done:
+                string what = job.Request.Kind == DownloadKind.Audio ? "MP3" : "videó";
+                string where = job.FilePath is { } f ? Path.GetDirectoryName(f) ?? job.Request.Folder : job.Request.Folder;
+                _tray?.ShowNotification("Kész a letöltés", $"{job.DisplayTitle} ({what})\n{where}", warning: false,
+                    onClick: () =>
+                    {
+                        if (job.FilePath is { } file && File.Exists(file)) YouTubeWindow.ShowInFolder(file);
+                        else ShowYouTube();
+                    });
+                break;
+            case JobStatus.Failed:
+                _tray?.ShowNotification("Nem sikerült a letöltés", $"{job.DisplayTitle}\n{job.Error}", warning: true, onClick: () => ShowYouTube());
+                break;
+        }
+    }
+
+    /// <summary>
+    /// Control pipe: youtube [open [url] | get &lt;url&gt; video|audio [quality] [folder] | cancel &lt;id&gt; |
+    /// retry &lt;id&gt; | clear | update]. The link keeps its case (video ids are case sensitive).
+    /// </summary>
+    private string YouTubeCommand(string arg)
+    {
+        if (_youTube is null) return "youtube: not running";
+        var parts = arg.Split(' ', 5, StringSplitOptions.RemoveEmptyEntries);
+        string verb = parts.Length > 0 ? parts[0].ToLowerInvariant() : "";
+        const string usage = "usage: youtube [open [url] | get <url> video|audio [mp4best|mp4720|mp4480|original] [folder] | cancel <id> | retry <id> | clear | update]";
+        switch (verb)
+        {
+            case "":
+                break;
+            case "open":
+                ShowYouTube(parts.Length > 1 ? parts[1] : null);
+                return "window opened";
+            case "get":
+                if (parts.Length < 3 || !VideoLinks.IsWebLink(parts[1])) return usage;
+                var kind = parts[2].ToLowerInvariant() switch
+                {
+                    "video" => DownloadKind.Video,
+                    "audio" or "mp3" => DownloadKind.Audio,
+                    _ => (DownloadKind?)null,
+                };
+                var quality = VideoQuality.Mp4Best;
+                if (kind is null || (parts.Length > 3 && !Enum.TryParse(parts[3], ignoreCase: true, out quality))) return usage;
+                string folder = parts.Length > 4 ? parts[4].Trim('"') : _settings!.Current.YouTube.Folder ?? KnownFolders.Downloads;
+                if (!Path.IsPathFullyQualified(folder)) return "the folder must be a full path";
+                return $"queued #{_youTube.Enqueue(new DownloadRequest(parts[1], kind.Value, quality, folder))} -> {folder}";
+            case "cancel" or "retry" when parts.Length > 1 && long.TryParse(parts[1], out long id):
+                if (verb == "cancel") _youTube.Cancel(id);
+                else if (_youTube.Retry(id) is { } again) return $"retrying as #{again}";
+                break;
+            case "clear":
+                _youTube.ClearFinished();
+                break;
+            case "update":
+                var youTube = _youTube;
+                _ = youTube.Installer.EnsureCurrentAsync(force: true, mayReplace: () => !youTube.IsRunning);
+                return "update check started (youtube: see the status)";
+            default:
+                return usage;
+        }
+        return _youTube.Describe();
     }
 
     /// <summary>
@@ -582,6 +702,7 @@ public partial class App : Application
             "system" => _systemFlyouts!.ShowAt,
             "pomodoro" => _pomodoroFlyouts!.ShowAt,
             "clipboard" => _clipboardFlyouts!.ShowAt,
+            "tools" => _toolsFlyouts!.ShowAt,
             _ => null,
         };
         if (show is null) return $"{id} has no flyout";
@@ -617,6 +738,7 @@ public partial class App : Application
         _audioFlyouts?.Hide();
         _pomodoroFlyouts?.Hide();
         _clipboardFlyouts?.Hide();
+        _toolsFlyouts?.Hide();
     }
 
     protected override void OnExit(ExitEventArgs e)
@@ -633,6 +755,7 @@ public partial class App : Application
         _frameRate?.Dispose();
         _pomodoro?.Dispose();
         _clipboardWatcher?.Dispose();
+        _youTube?.Dispose(); // stops a running download; its temporary folder goes at the next start
         _osd?.Hide();
         _audio?.Dispose();
         _visualizer?.Dispose();

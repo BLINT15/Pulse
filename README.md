@@ -10,6 +10,7 @@ C#, .NET 10, WPF. Munkanév.
 - F3 jelentés (hang, beállítások, tálcaikon): [docs/F3-jelentes.md](docs/F3-jelentes.md)
 - F4 jelentés (monitoronkénti widgetek, hibatűrés, témák, játékmód, memória): [docs/F4-jelentes.md](docs/F4-jelentes.md)
 - F5 jelentés (riasztások, FPS, Pomodoro, vágólap-előzmények): [docs/F5-jelentes.md](docs/F5-jelentes.md)
+- F6 jelentés (eszköztár, YouTube-letöltő): [docs/F6-jelentes.md](docs/F6-jelentes.md)
 
 ## Build és futtatás
 
@@ -29,6 +30,7 @@ Mikrofonnémítás bárhonnan: **Ctrl+Alt+Shift+M** (a beállításokban átírh
 Caps / Num / Scroll Lock vagy Insert lenyomásakor 2 másodpercre jelző jelenik meg annak a monitornak az alján, ahol éppen dolgozol.
 A Pomodoro widgeten (balra) a gomb indítja és megállítja az időzítőt, máshová kattintva nyílik a panel.
 A vágólap widget (jobbra, alapból kikapcsolva) az utolsó kimásolt szövegeket mutatja; egy bejegyzésre kattintva visszamásolja.
+Az **Eszköztár** gombra (közvetlenül a Start gomb mellett) kattintva nyílnak az eszközök. Az első a **YouTube-letöltő**: link, videó (MP4) vagy csak hang (MP3), Letöltés; a fájlok a Letöltések mappába kerülnek. A yt-dlp-t a Pulse maga tölti le és frissíti (`%LOCALAPPDATA%\Pulse\tools`).
 **Riasztások:** ha a videókártya túl forró, vagy fogy a memória vagy a videómemória, a tálcaikon értesítést küld (Beállítások → Riasztások).
 **FPS:** teljes képernyős játék alatt a rendszerwidget a hálózat helyén a képkockasebességet mutatja.
 

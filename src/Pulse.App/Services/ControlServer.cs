@@ -30,6 +30,7 @@ internal sealed record ControlHooks(
     Func<string, string> Pomodoro,
     Func<string, string> Alerts,
     Func<string, string> Clipboard,
+    Func<string, string> YouTube,
     Func<string, string> Fps);
 
 /// <summary>
@@ -163,6 +164,13 @@ internal sealed partial class ControlServer : IDisposable
                     System.Windows.Threading.DispatcherPriority.Normal, CancellationToken.None, TimeSpan.FromSeconds(5));
             case "clipboard-flyout":
                 return ShowFlyout("clipboard", arg);
+            case "tools-flyout":
+                return ShowFlyout("tools", arg);
+            case "youtube":
+                // The rest of the line as typed: links are case sensitive, folders may contain spaces.
+                string rest = command[parts[0].Length..].Trim();
+                return Application.Current.Dispatcher.Invoke(() => _hooks.YouTube(rest),
+                    System.Windows.Threading.DispatcherPriority.Normal, CancellationToken.None, TimeSpan.FromSeconds(5));
             case "fps":
                 return _hooks.Fps(string.Join(' ', parts.Skip(1)).ToLowerInvariant());
             case "cpu-metric":
@@ -268,8 +276,8 @@ internal sealed partial class ControlServer : IDisposable
                 return "bye";
             default:
                 return "commands: ping | status | perf [threads|memory|gc] | sensors | cpu-metric [utility|time] | flyout [taskbar#] | " +
-                       "media-flyout [taskbar#] | audio-flyout [taskbar#] | pomodoro-flyout [taskbar#] | clipboard-flyout [taskbar#] | flyout-hide | " +
-                       "pomodoro [start|pause|toggle|skip|reset] | alerts [test <kind>] | clipboard [pause|resume|clear] | fps [target <pid>|auto|diag on|off] | audio | audio-default i | audio-volume 0-100 | mic-toggle | " +
+                       "media-flyout [taskbar#] | audio-flyout [taskbar#] | pomodoro-flyout [taskbar#] | clipboard-flyout [taskbar#] | tools-flyout [taskbar#] | flyout-hide | " +
+                       "pomodoro [start|pause|toggle|skip|reset] | alerts [test <kind>] | clipboard [pause|resume|clear] | youtube [open [url]|get <url> video|audio [quality] [folder]|cancel <id>|retry <id>|clear|update] | fps [target <pid>|auto|diag on|off] | audio | audio-default i | audio-volume 0-100 | mic-toggle | " +
                        "fault <widget> post|render|apply | faults | game-mode [on|off|auto] | settings [page#] | settings-get | settings-set path json | autostart [on|off] | media | media-toggle | media-next | media-prev | media-seek s | viz | " +
                        "viz-force [on|off] | viz-device-change | keys | osd [caps|num|scroll|insert|mic] [taskbar#] | rebuild | reprobe | freeze-taskbar [s] | freeze-main [s] | exit";
         }

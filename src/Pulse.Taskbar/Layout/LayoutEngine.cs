@@ -82,7 +82,11 @@ public static class LayoutEngine
             }
 
             // Lay out: BeforeIcons grows from the zone start, AfterIcons grows from the zone end (next to the tray).
-            int cursor = kind == ZoneKind.BeforeIcons ? zone.Start + edgeGap : zone.End - edgeGap;
+            // Modules that sit next to the icons grow from the other end, away from the icons. The sizes
+            // above already fit everyone into the zone, so the two groups cannot overlap.
+            bool before = kind == ZoneKind.BeforeIcons;
+            int outer = before ? zone.Start + edgeGap : zone.End - edgeGap;
+            int inner = before ? zone.End - edgeGap : zone.Start + edgeGap;
             foreach (var m in ordered)
             {
                 var level = levels[m.Id];
@@ -93,8 +97,9 @@ public static class LayoutEngine
                 }
 
                 int len = Px(m.LengthDip(level));
+                ref int cursor = ref m.NextToIcons ? ref inner : ref outer;
                 int start, end;
-                if (kind == ZoneKind.BeforeIcons)
+                if (before != m.NextToIcons) // towards higher coordinates
                 {
                     start = cursor;
                     end = cursor + len;

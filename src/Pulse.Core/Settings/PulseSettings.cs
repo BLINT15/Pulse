@@ -1,8 +1,10 @@
 using System.Text.Json.Serialization;
+using Pulse.Core.Tools.YouTube;
 
 namespace Pulse.Core.Settings;
 
-public enum WidgetSide { Left, Right }
+/// <summary>Left: at the left end of the taskbar; Right: next to the tray; BesideStart: just left of the Start button.</summary>
+public enum WidgetSide { Left, Right, BesideStart }
 
 /// <summary>The largest size a widget may take; it still shrinks further when space runs out.</summary>
 public enum WidgetSize { Full, Compact, Icon }
@@ -23,8 +25,9 @@ public static class WidgetIds
     public const string Audio = "audio";
     public const string Pomodoro = "pomodoro";
     public const string Clipboard = "clipboard";
+    public const string Tools = "tools";
 
-    public static IReadOnlyList<string> All { get; } = [System, Media, Audio, Pomodoro, Clipboard];
+    public static IReadOnlyList<string> All { get; } = [System, Media, Audio, Pomodoro, Clipboard, Tools];
 }
 
 /// <summary>One taskbar widget: shown or not, on which side of the taskbar icons, and how big at most.</summary>
@@ -155,6 +158,23 @@ public sealed record ClipboardSettings
     public ClipboardSettings Normalized() => this with { MaxItems = MaxItems switch { <= 10 => 10, <= 25 => 25, _ => 50 } };
 }
 
+/// <summary>The YouTube downloader's choices, remembered from the last download.</summary>
+public sealed record YouTubeSettings
+{
+    /// <summary>Where the files go; null: the Downloads folder.</summary>
+    public string? Folder { get; init; }
+
+    public DownloadKind Kind { get; init; } = DownloadKind.Video;
+    public VideoQuality Quality { get; init; } = VideoQuality.Mp4Best;
+
+    public YouTubeSettings Normalized() => this with
+    {
+        Folder = string.IsNullOrWhiteSpace(Folder) ? null : Folder.Trim(),
+        Kind = Enum.IsDefined(Kind) ? Kind : DownloadKind.Video,
+        Quality = Enum.IsDefined(Quality) ? Quality : VideoQuality.Mp4Best,
+    };
+}
+
 /// <summary>
 /// Everything the user can change. Immutable: changes go through <see cref="SettingsStore.Update"/>.
 /// Missing properties in the JSON keep their defaults, so new settings need no migration.
@@ -173,6 +193,11 @@ public sealed record PulseSettings
 
     /// <summary>Off until the user turns it on: the history keeps whatever is copied (in memory).</summary>
     public WidgetSettings ClipboardWidget { get; init; } = new() { Side = WidgetSide.Right, Enabled = false };
+
+    /// <summary>The toolbar: an icon that opens the small tools (the YouTube downloader, …).</summary>
+    public WidgetSettings ToolsWidget { get; init; } = new() { Side = WidgetSide.BesideStart };
+
+    public YouTubeSettings YouTube { get; init; } = new();
 
     /// <summary>
     /// Per monitor, by device name (DISPLAY2): widgets at all, and which ones. Monitors not listed
@@ -237,6 +262,7 @@ public sealed record PulseSettings
         WidgetIds.Audio => AudioWidget,
         WidgetIds.Pomodoro => PomodoroWidget,
         WidgetIds.Clipboard => ClipboardWidget,
+        WidgetIds.Tools => ToolsWidget,
         _ => throw new ArgumentOutOfRangeException(nameof(widgetId), widgetId, "unknown widget"),
     };
 
@@ -259,6 +285,8 @@ public sealed record PulseSettings
         AudioWidget = NormalizeWidget(AudioWidget, WidgetSide.Right),
         PomodoroWidget = NormalizeWidget(PomodoroWidget, WidgetSide.Left),
         ClipboardWidget = NormalizeWidget(ClipboardWidget, WidgetSide.Right, enabled: false),
+        ToolsWidget = NormalizeWidget(ToolsWidget, WidgetSide.BesideStart),
+        YouTube = (YouTube ?? new()).Normalized(),
         Alerts = (Alerts ?? new()).Normalized(),
         Pomodoro = (Pomodoro ?? new()).Normalized(),
         Clipboard = (Clipboard ?? new()).Normalized(),
@@ -272,6 +300,7 @@ public sealed record PulseSettings
         AudioWidget != other.AudioWidget ||
         PomodoroWidget != other.PomodoroWidget ||
         ClipboardWidget != other.ClipboardWidget ||
+        ToolsWidget != other.ToolsWidget ||
         !SameMonitors(Monitors, other.Monitors) ||
         Visualizer != other.Visualizer ||
         VisualizerColor != other.VisualizerColor ||

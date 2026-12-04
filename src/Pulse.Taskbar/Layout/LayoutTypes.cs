@@ -50,6 +50,13 @@ public sealed record ModuleRequest(
     /// <summary>The largest level allowed (the user's size limit); the module still shrinks below it.</summary>
     public SizeLevel MaxLevel { get; init; } = SizeLevel.Full;
 
+    /// <summary>
+    /// Sits right next to the icon cluster instead of at the far end of its zone: in
+    /// <see cref="ZoneKind.BeforeIcons"/> just before the Start button (it moves with the icons),
+    /// in <see cref="ZoneKind.AfterIcons"/> just after the last icon.
+    /// </summary>
+    public bool NextToIcons { get; init; }
+
     public double LengthDip(SizeLevel level) => level switch
     {
         SizeLevel.Full => FullDip,

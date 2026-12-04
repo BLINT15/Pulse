@@ -46,6 +46,65 @@ public class LayoutEngineTests
     }
 
     [Fact]
+    public void Module_next_to_icons_sits_just_before_the_start_button()
+    {
+        var tools = Module("tools", zone: ZoneKind.BeforeIcons, full: 38) with { NextToIcons = true };
+        var result = LayoutEngine.Compute(Primary(), [Module("media", priority: 30, zone: ZoneKind.BeforeIcons), tools]);
+
+        Assert.Equal(new RectPx(8, 1396, 208, 1436), result.Find("media")!.Rect); // still at the left edge
+        // The icons (Start first) begin at 750; edge gap 8 -> ends at 742; width 38.
+        Assert.Equal(new RectPx(704, 1396, 742, 1436), result.Find("tools")!.Rect);
+    }
+
+    [Fact]
+    public void Module_next_to_icons_follows_the_icons_when_they_move()
+    {
+        var tools = Module("tools", zone: ZoneKind.BeforeIcons, full: 38) with { NextToIcons = true };
+        var icons = new RectPx(700, 1392, 1861, 1440); // one more app open: the centered cluster grew
+        var input = new TaskbarLayoutInput(PrimaryTaskbar, 1.0, TaskbarEdge.Bottom, [icons, Tray], icons);
+
+        Assert.Equal(new RectPx(654, 1396, 692, 1436), LayoutEngine.Compute(input, [tools]).Placements[0].Rect);
+    }
+
+    [Fact]
+    public void Modules_next_to_icons_stack_away_from_the_icons_by_priority()
+    {
+        var a = Module("a", priority: 20, zone: ZoneKind.BeforeIcons, full: 40) with { NextToIcons = true };
+        var b = Module("b", priority: 10, zone: ZoneKind.BeforeIcons, full: 40) with { NextToIcons = true };
+        var result = LayoutEngine.Compute(Primary(), [b, a]);
+
+        Assert.Equal(new RectPx(702, 1396, 742, 1436), result.Find("a")!.Rect);
+        Assert.Equal(new RectPx(656, 1396, 696, 1436), result.Find("b")!.Rect); // module gap 6
+    }
+
+    [Fact]
+    public void Module_next_to_icons_after_them_follows_the_last_icon()
+    {
+        var x = Module("x", zone: ZoneKind.AfterIcons, full: 40) with { NextToIcons = true };
+        var result = LayoutEngine.Compute(Primary(), [Module("sys"), x]);
+
+        Assert.Equal(new RectPx(1819, 1396, 1859, 1436), result.Find("x")!.Rect); // icons end 1811 + 8
+        Assert.Equal(new RectPx(2121, 1396, 2321, 1436), result.Find("sys")!.Rect);
+    }
+
+    [Fact]
+    public void Module_next_to_icons_shares_a_tight_zone_without_overlap()
+    {
+        // Zone 0..260, usable 244: media 200 + 6 + tools 40 = 246 does not fit, so media (the bigger
+        // one; tools cannot get smaller) goes compact: 110 + 6 + 40 = 156.
+        var icons = new RectPx(260, 1392, 1811, 1440);
+        var input = new TaskbarLayoutInput(PrimaryTaskbar, 1.0, TaskbarEdge.Bottom, [icons, Tray], icons);
+        var tools = Module("tools", priority: 22, zone: ZoneKind.BeforeIcons, full: 40, compact: 40, icon: 40) with { NextToIcons = true };
+        var media = Module("media", priority: 30, zone: ZoneKind.BeforeIcons);
+
+        var result = LayoutEngine.Compute(input, [media, tools]);
+
+        Assert.Equal(SizeLevel.Compact, result.Find("media")!.Level);
+        Assert.Equal(new RectPx(8, 1396, 118, 1436), result.Find("media")!.Rect);
+        Assert.Equal(new RectPx(212, 1396, 252, 1436), result.Find("tools")!.Rect);
+    }
+
+    [Fact]
     public void Module_shrinks_to_compact_when_full_does_not_fit()
     {
         // After-icons zone: 1811..1980 = 169 px, usable 153 px -> 200 no, 110 yes.

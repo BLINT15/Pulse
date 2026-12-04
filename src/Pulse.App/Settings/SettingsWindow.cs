@@ -262,8 +262,9 @@ internal sealed class SettingsWindow : Window
     private UIElement BuildTaskbar()
     {
         var panel = new StackPanel();
-        panel.Children.Add(Note("A „bal oldal” a tálca ikonjai elé, a „jobb oldal” mögéjük, a tálcasarok mellé kerül. " +
-                                "Ha szűkös a hely, előbb a hang-, aztán a Pomodoro-, majd a rendszerwidget megy kisebbre; a vágólap ikonja és a médiawidget marad legtovább."));
+        panel.Children.Add(Note("A „bal oldal” a tálca bal szélére, „a Start mellett” közvetlenül a Start gomb elé (az ikonokkal együtt mozog), " +
+                                "a „jobb oldal” az ikonok mögé, a tálcasarok mellé kerül. " +
+                                "Ha szűkös a hely, előbb a hang-, aztán a Pomodoro-, majd a rendszerwidget megy kisebbre; a vágólap és az eszköztár ikonja, valamint a médiawidget marad legtovább."));
 
         panel.Children.Add(WidgetCard("\uE9D9", "Rendszer", "Processzor, videókártya, memória és hálózat.",
             s => s.SystemWidget, (s, w) => s with { SystemWidget = w }));
@@ -275,6 +276,8 @@ internal sealed class SettingsWindow : Window
             s => s.PomodoroWidget, (s, w) => s with { PomodoroWidget = w }));
         panel.Children.Add(WidgetCard("\uE77F", "Vágólap", "A legutóbb kimásolt szövegek egy kattintásra. Kikapcsolva a Pulse nem figyeli a vágólapot.",
             s => s.ClipboardWidget, (s, w) => s with { ClipboardWidget = w }));
+        panel.Children.Add(WidgetCard("\uE90F", "Eszközök", "Kis eszközök egy kattintásra; elsőként a YouTube-letöltő (videó vagy MP3).",
+            s => s.ToolsWidget, (s, w) => s with { ToolsWidget = w }));
 
         panel.Children.Add(Group("Monitorok"));
         panel.Children.Add(Note("Monitoronként kikapcsolhatod a widgeteket, vagy csak egyeseket hagyhatsz el; " +
@@ -484,9 +487,9 @@ internal sealed class SettingsWindow : Window
         Func<PulseSettings, WidgetSettings> get, Func<PulseSettings, WidgetSettings, PulseSettings> set)
     {
         var w = get(Current);
-        var side = Choice([(WidgetSide.Left, "Bal oldal"), (WidgetSide.Right, "Jobb oldal")], w.Side,
+        var side = Choice([(WidgetSide.Left, "Bal oldal"), (WidgetSide.BesideStart, "A Start mellett"), (WidgetSide.Right, "Jobb oldal")], w.Side,
             v => Change(s => set(s, get(s) with { Side = v })));
-        side.MinWidth = 120;
+        side.MinWidth = 132; // "A Start mellett" is the widest; all rows the same width keeps the columns aligned
         side.IsEnabled = w.Enabled;
         side.ToolTip = "A tálca melyik oldalán";
         var size = Choice([(WidgetSize.Full, "Teljes méret"), (WidgetSize.Compact, "Tömör"), (WidgetSize.Icon, "Csak ikon")], w.MaxSize,
@@ -546,7 +549,7 @@ internal sealed class SettingsWindow : Window
         foreach (var (id, label) in new[]
                  {
                      (WidgetIds.System, "Rendszer"), (WidgetIds.Media, "Média"), (WidgetIds.Audio, "Hang"),
-                     (WidgetIds.Pomodoro, "Pomodoro"), (WidgetIds.Clipboard, "Vágólap"),
+                     (WidgetIds.Pomodoro, "Pomodoro"), (WidgetIds.Clipboard, "Vágólap"), (WidgetIds.Tools, "Eszközök"),
                  })
         {
             bool globallyOn = Current.Widget(id).Enabled;
