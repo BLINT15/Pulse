@@ -6,8 +6,9 @@ using Pulse.Sensors.Model;
 namespace Pulse.Sensors.Providers;
 
 /// <summary>
-/// GPU load like Task Manager (PDH "GPU Engine" counters, busiest engine) plus NVIDIA details
-/// (VRAM size, temperature, power, clocks, fan) from NVML when available.
+/// GPU load like Task Manager (PDH "GPU Engine" counters, busiest engine) plus the details
+/// Task Manager shows (temperature, power, clocks, fan, VRAM size) from D3DKMT, read only while
+/// someone shows them.
 /// </summary>
 internal sealed class GpuProvider : IDisposable
 {
@@ -16,11 +17,11 @@ internal sealed class GpuProvider : IDisposable
     // and swap in the new query one tick later, once its rate counters have a baseline.
     private static readonly TimeSpan RebuildInterval = TimeSpan.FromSeconds(30);
 
-    private readonly Nvml? _nvml;
     private readonly GpuEngineAggregator _engines = new();
     private readonly Dictionary<ulong, double> _dedicated = new();
     private readonly PdhItemVisitor _engineVisitor;
     private readonly PdhItemVisitor _memoryVisitor;
+    private readonly GpuAdapter? _adapter;
     private EngineQuery? _current;
     private EngineQuery? _next;
     private long _builtAt;
@@ -29,17 +30,21 @@ internal sealed class GpuProvider : IDisposable
     {
         _engineVisitor = _engines.Add;
         _memoryVisitor = VisitDedicated;
-        _nvml = Nvml.TryOpen(out var error);
-        NvmlStatus = _nvml is null ? $"NVML unavailable: {error}" : $"NVML ok: {_nvml.DeviceName}";
+        _adapter = GpuAdapter.OpenDiscrete(out var error);
+        Name = _adapter?.Name;
+        Status = _adapter is null
+            ? $"GPU details unavailable: {error}"
+            : $"GPU details: {_adapter.Name ?? "unnamed adapter"}, {_adapter.DedicatedBytes / (1024 * 1024)} MB dedicated (D3DKMT)";
         _current = EngineQuery.TryCreate();
         _builtAt = Stopwatch.GetTimestamp();
     }
 
-    public string NvmlStatus { get; }
-    public string? Name => _nvml?.DeviceName;
+    public string Status { get; }
+    public string? Name { get; }
     public int LastInstanceCount => _engines.InstanceCount;
 
-    public GpuReading? Read()
+    /// <param name="details">True while someone shows the temperature, power, clocks and fan.</param>
+    public GpuReading? Read(bool details)
     {
         // Swap in the warmed-up query, or start warming a new one.
         if (_next is not null)
@@ -80,22 +85,20 @@ internal sealed class GpuProvider : IDisposable
             }
         }
 
-        var nv = _nvml?.Read();
-        if (utilization is null && dedicatedUsed is null && nv is null) return null;
+        if (utilization is null && dedicatedUsed is null) return null;
+        var more = details ? _adapter?.Read() : null;
 
         return new GpuReading(
-            Name: _nvml?.DeviceName ?? "GPU",
-            UtilizationPercent: utilization ?? nv?.UtilizationPercent,
+            Name: Name ?? "GPU",
+            UtilizationPercent: utilization,
             BusiestEngine: engine,
-            DedicatedUsedBytes: dedicatedUsed ?? nv?.MemoryUsedBytes,
-            DedicatedTotalBytes: nv?.MemoryTotalBytes,
-            TemperatureC: nv?.TemperatureC,
-            PowerWatts: nv?.PowerWatts,
-            PowerLimitWatts: nv?.PowerLimitWatts,
-            FanPercent: nv?.FanPercent,
-            CoreClockMHz: nv?.CoreClockMHz,
-            MemoryClockMHz: nv?.MemoryClockMHz,
-            NvmlUtilizationPercent: nv?.UtilizationPercent);
+            DedicatedUsedBytes: dedicatedUsed,
+            DedicatedTotalBytes: _adapter?.DedicatedBytes,
+            TemperatureC: more?.TemperatureC,
+            PowerPercent: more?.PowerPercent,
+            FanRpm: more?.FanRpm,
+            CoreClockMHz: more?.CoreClockMHz,
+            MemoryClockMHz: more?.MemoryClockMHz);
     }
 
     private void VisitDedicated(ReadOnlySpan<char> name, double value)
@@ -108,7 +111,7 @@ internal sealed class GpuProvider : IDisposable
     {
         _current?.Dispose();
         _next?.Dispose();
-        _nvml?.Dispose();
+        _adapter?.Dispose();
     }
 
     private sealed class EngineQuery : IDisposable

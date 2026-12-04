@@ -2,7 +2,7 @@
 .SYNOPSIS
   Produce a runnable folder: artifacts\publish\Pulse.exe (framework-dependent, win-x64).
 .PARAMETER ReadyToRun
-  Precompile for faster startup (downloads the crossgen package on first use).
+  Kept for compatibility: ReadyToRun is now always on (Pulse.App.csproj).
 .NOTES
   Keep this file ASCII-only: Windows PowerShell 5.1 reads BOM-less UTF-8 as ANSI.
 #>

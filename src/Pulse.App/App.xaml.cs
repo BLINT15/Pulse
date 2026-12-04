@@ -21,6 +21,7 @@ using Pulse.Widgets.Flyouts;
 using Pulse.Widgets.Media;
 using Pulse.Widgets.Osd;
 using Pulse.Widgets.Taskbar;
+using Pulse.Widgets.Theme;
 
 namespace Pulse.App;
 
@@ -49,6 +50,7 @@ public partial class App : Application
     private OsdPresenter? _osd;
     private HotkeyService? _hotkeys;
     private TrayIcon? _tray;
+    private GameMode? _gameMode;
     private SettingsWindow? _settingsWindow;
     private ControlWindow? _devWindow;
     private Timer? _perfTimer;
@@ -82,6 +84,8 @@ public partial class App : Application
         };
         AppDomain.CurrentDomain.UnhandledException += (_, args) =>
             Log.Error("Unhandled exception (fatal)", args.ExceptionObject as Exception);
+        // After a crash or hang Windows starts us again (if we ran for at least a minute).
+        Safely("restart after crash", () => RestartRegistration.Register("--restarted"));
         TaskScheduler.UnobservedTaskException += (_, args) =>
         {
             Log.Error("Unobserved task exception", args.Exception);
@@ -99,6 +103,7 @@ public partial class App : Application
         var s = settings.Current;
         Log.Info($"Settings: {settings.FilePath} ({settings.LoadedFrom})");
 
+        Palette.Configure(s.Theme, s.Accent);
         var sensors = _sensors = new SensorService();
         ApplySensors(s);
         var media = _media = new MediaService();
@@ -111,6 +116,7 @@ public partial class App : Application
             () => new AudioFlyout(audio, () => settings.Current.Audio.HiddenOutputs, ToggleMicrophone, () => ShowSettings(SettingsWindow.AudioPage)));
 
         _manager = new TaskbarManager(ModulesFor);
+        _manager.ModuleFaulted += (decision, _) => Dispatcher.BeginInvoke(() => OnWidgetFault(decision));
         _systemEvents = new SystemEventsWindow(_manager);
 
         // Caps / Num / Scroll Lock and Insert indicator (FluentFlyout's "lock keys"), microphone indicator.
@@ -137,7 +143,21 @@ public partial class App : Application
             DescribeHotkeys: () => _hotkeys?.Describe() ?? "",
             ToggleMicrophone: ToggleMicrophone,
             ShowMicrophone: ShowMicrophoneIndicator,
-            ShowSettings: page => ShowSettings(page)));
+            ShowSettings: page => ShowSettings(page),
+            GameMode: arg =>
+            {
+                if (_gameMode is null) return "game mode: not running";
+                switch (arg)
+                {
+                    case "on": _gameMode.Force(true); break;
+                    case "off": _gameMode.Force(false); break;
+                    case "auto": _gameMode.Force(null); break;
+                    case "": break;
+                    default: return "usage: game-mode [on|off|auto]";
+                }
+                return $"{_gameMode.Describe()}; sensors every {(_sensors!.Throttled ? "5 s at least" : $"{_sensors.Interval.TotalSeconds:0} s")}, " +
+                       $"taskbar watch {(_manager!.Relaxed ? "relaxed (3 s / 10 s)" : "normal (1 s / 2 s)")}";
+            }));
         _control.Start();
 
         Safely("tray icon", () => _tray = new TrayIcon("Pulse", ShowSettings,
@@ -159,6 +179,12 @@ public partial class App : Application
         audio.Start();
         _manager.Start();
 
+        Safely("game mode", () =>
+        {
+            _gameMode = new GameMode();
+            _gameMode.Changed += _ => ApplyGameMode(entering: _gameMode.Active);
+        });
+
         _perfTimer = new Timer(_ => Log.Info("Perf: " + PerfInfo.Describe()), null, PerfLogInterval, PerfLogInterval);
     }
 
@@ -168,36 +194,76 @@ public partial class App : Application
     private IReadOnlyList<ModuleDefinition> ModulesFor(TaskbarInfo info)
     {
         var s = _settings!.Current;
-        if (s.DisabledMonitors.Contains(info.MonitorName, StringComparer.OrdinalIgnoreCase)) return [];
+        var monitor = s.Monitor(info.MonitorName);
+        if (!monitor.Enabled) return [];
 
         var modules = new List<ModuleDefinition>();
         // Clicks arrive on the taskbar UI thread; the flyouts live on the main UI thread.
-        if (s.SystemWidget.Enabled)
+        if (s.SystemWidget.Enabled && monitor.Shows(WidgetIds.System))
             modules.Add(Placed(SystemWidget.Definition(_sensors!, a => Dispatcher.BeginInvoke(() => _systemFlyouts!.Toggle(a))), s.SystemWidget));
-        if (s.MediaWidget.Enabled)
+        if (s.MediaWidget.Enabled && monitor.Shows(WidgetIds.Media))
             modules.Add(Placed(MediaWidget.Definition(_media!, _visualizer!, a => Dispatcher.BeginInvoke(() => _mediaFlyouts!.Toggle(a)),
                 new MediaWidgetOptions(s.Visualizer, s.VisualizerColor == AccentSource.Cover)), s.MediaWidget));
-        if (s.AudioWidget.Enabled)
+        if (s.AudioWidget.Enabled && monitor.Shows(WidgetIds.Audio))
             modules.Add(Placed(AudioWidget.Definition(_audio!, a => Dispatcher.BeginInvoke(() => _audioFlyouts!.Toggle(a)),
                 () => Dispatcher.BeginInvoke(ToggleMicrophone)), s.AudioWidget));
         if (_spike) modules.Add(SpikeWidget.Definition);
         return modules;
     }
 
+    /// <summary>Main UI thread: a widget failed. Only a widget that is turned off for good is worth a notification.</summary>
+    private void OnWidgetFault(FaultDecision decision)
+    {
+        if (!decision.Disabled) return;
+        string name = decision.ModuleId switch
+        {
+            "system" => "Rendszer",
+            "media" => "Lejátszás",
+            "audio" => "Hang",
+            _ => decision.ModuleId,
+        };
+        _tray?.ShowWarning($"A {name} widget kikapcsolt",
+            "Rövid időn belül többször hibázott, ezért kikapcsoltam; a többi widget fut tovább. " +
+            "A beállítások módosításakor vagy a Pulse újraindításakor újra próbálkozom. A részletek a naplóban vannak.");
+    }
+
     private static ModuleDefinition Placed(ModuleDefinition module, WidgetSettings widget) => module with
     {
-        Request = module.Request with { PreferredZone = widget.Side == WidgetSide.Left ? ZoneKind.BeforeIcons : ZoneKind.AfterIcons },
+        Request = module.Request with
+        {
+            PreferredZone = widget.Side == WidgetSide.Left ? ZoneKind.BeforeIcons : ZoneKind.AfterIcons,
+            MaxLevel = widget.MaxSize switch
+            {
+                WidgetSize.Compact => SizeLevel.Compact,
+                WidgetSize.Icon => SizeLevel.Icon,
+                _ => SizeLevel.Full,
+            },
+        },
     };
 
     /// <summary>Main UI thread, after every change (settings window or control pipe).</summary>
     private void ApplySettings(PulseSettings old, PulseSettings now)
     {
         Log.Info("Settings changed");
+        Palette.Configure(now.Theme, now.Accent);
         if (now.AffectsTaskbar(old)) _manager?.Configure(ModulesFor, "settings changed");
         ApplySensors(now);
         if (_audio is not null) _audio.SwitchCommunications = now.Audio.SwitchCommunications;
         if (now.LockKeys != old.LockKeys) Safely("lock keys", () => ApplyLockKeys(now));
         if (now.Audio.MicMuteHotkey != old.Audio.MicMuteHotkey) Safely("hotkeys", () => ApplyHotkeys(now));
+        if (now.QuietInFullscreen != old.QuietInFullscreen) ApplyGameMode(entering: false);
+    }
+
+    /// <summary>
+    /// Game mode (any thread): quieter sampling and taskbar watching while a full-screen app is in
+    /// front, and on the way in the memory Pulse can give back goes back to the game.
+    /// </summary>
+    private void ApplyGameMode(bool entering)
+    {
+        bool quiet = _gameMode?.Active == true && _settings?.Current.QuietInFullscreen == true;
+        if (_sensors is not null) _sensors.Throttled = quiet;
+        if (_manager is not null) _manager.Relaxed = quiet;
+        if (quiet && entering) Log.Info("Game mode: " + PerfDetails.CollectAggressively().Split(Environment.NewLine)[0]);
     }
 
     private static void Safely(string what, Action action)

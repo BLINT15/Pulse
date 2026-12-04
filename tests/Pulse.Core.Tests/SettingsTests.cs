@@ -27,11 +27,11 @@ public sealed class SettingsTests : IDisposable
     public void Changes_are_saved_and_read_back()
     {
         var store = new SettingsStore(FilePath);
-        store.Update(s => s with
+        store.Update(s => s.WithMonitor("DISPLAY2", m => m with { Enabled = false })
+                           .WithMonitor("DISPLAY3", m => m with { HiddenWidgets = [WidgetIds.Audio] }) with
         {
             SensorIntervalSeconds = 2,
-            MediaWidget = s.MediaWidget with { Side = WidgetSide.Right },
-            DisabledMonitors = ["DISPLAY2"],
+            MediaWidget = s.MediaWidget with { Side = WidgetSide.Right, MaxSize = WidgetSize.Compact },
             Audio = s.Audio with { MicMuteHotkey = "Ctrl+Shift+F12", HiddenOutputs = ["{0.0.0.00000000}.{abc}"] },
         });
 
@@ -40,7 +40,11 @@ public sealed class SettingsTests : IDisposable
         Assert.Equal("file", reloaded.LoadedFrom);
         Assert.Equal(2, reloaded.Current.SensorIntervalSeconds);
         Assert.Equal(WidgetSide.Right, reloaded.Current.MediaWidget.Side);
-        Assert.Equal(["DISPLAY2"], reloaded.Current.DisabledMonitors);
+        Assert.Equal(WidgetSize.Compact, reloaded.Current.MediaWidget.MaxSize);
+        Assert.False(reloaded.Current.Monitor("display2").Enabled); // device names are case-insensitive
+        Assert.False(reloaded.Current.Monitor("DISPLAY3").Shows(WidgetIds.Audio));
+        Assert.True(reloaded.Current.Monitor("DISPLAY3").Shows(WidgetIds.System));
+        Assert.True(reloaded.Current.Monitor("DISPLAY1").Shows(WidgetIds.Media));
         Assert.Equal("Ctrl+Shift+F12", reloaded.Current.Audio.MicMuteHotkey);
         Assert.Single(reloaded.Current.Audio.HiddenOutputs);
     }
@@ -124,8 +128,38 @@ public sealed class SettingsTests : IDisposable
         var a = PulseSettings.Default;
 
         Assert.False(a.AffectsTaskbar(a with { SensorIntervalSeconds = 2 }));
-        Assert.True(a.AffectsTaskbar(a with { DisabledMonitors = ["DISPLAY3"] }));
+        Assert.True(a.AffectsTaskbar(a.WithMonitor("DISPLAY3", m => m with { Enabled = false })));
+        Assert.True(a.AffectsTaskbar(a.WithMonitor("DISPLAY3", m => m with { HiddenWidgets = [WidgetIds.Media] })));
+        Assert.False(a.AffectsTaskbar(a.WithMonitor("DISPLAY3", m => m))); // defaults are not stored
+        Assert.True(a.AffectsTaskbar(a with { SystemWidget = a.SystemWidget with { MaxSize = WidgetSize.Icon } }));
         Assert.True(a.AffectsTaskbar(a with { AudioWidget = a.AudioWidget with { Enabled = false } }));
+    }
+
+    [Fact]
+    public void Version_1_disabled_monitors_move_into_monitor_settings()
+    {
+        var s = SettingsStore.Deserialize("""{ "version": 1, "disabledMonitors": ["DISPLAY2"], "systemWidget": { "enabled": true, "side": "left" } }""");
+
+        Assert.Equal(PulseSettings.CurrentVersion, s.Version);
+        Assert.False(s.Monitor("DISPLAY2").Enabled);
+        Assert.Null(s.DisabledMonitors);
+        Assert.Equal(WidgetSize.Full, s.SystemWidget.MaxSize);
+        string json = SettingsStore.Serialize(s);
+        Assert.DoesNotContain("disabledMonitors", json);
+        Assert.Contains("\"DISPLAY2\"", json);
+    }
+
+    [Fact]
+    public void Monitor_settings_are_cleaned_up()
+    {
+        var s = SettingsStore.Deserialize("""
+            { "monitors": {
+                "DISPLAY1": { "enabled": true, "hiddenWidgets": [] },
+                "DISPLAY2": { "hiddenWidgets": ["Media", "media", "clock", "audio"] } } }
+            """);
+
+        Assert.False(s.Monitors.ContainsKey("DISPLAY1")); // only the defaults: not stored
+        Assert.Equal(["audio", "media"], s.Monitor("display2").HiddenWidgets);
     }
 }
 

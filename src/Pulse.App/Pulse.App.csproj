@@ -12,7 +12,17 @@
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
     <TieredPGO>true</TieredPGO>
+    <!-- Precompiled code when published (scripts\publish.ps1): ~2 MB less private memory, ~1/6 fewer
+         methods to JIT, faster start. Only applies to publish with a runtime identifier. -->
+    <PublishReadyToRun>true</PublishReadyToRun>
   </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Gen0 allocation budget 4 MB instead of the ~18 MB the GC derives from this CPU's cache:
+         about 18 MB less private memory at the same CPU use (F4 measurement: a gen0 GC every
+         ~12 s, well under a millisecond each). Hex with 0x so every parser reads the same value. -->
+    <RuntimeHostConfigurationOption Include="System.GC.Gen0MaxBudget" Value="0x400000" />
+  </ItemGroup>
 
   <ItemGroup>
     <!-- Exe icon above; the tray icon and the windows load it as a WPF resource. -->

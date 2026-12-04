@@ -25,7 +25,8 @@ internal sealed record ControlHooks(
     Func<string> DescribeHotkeys,
     Action ToggleMicrophone,
     Func<int?, string> ShowMicrophone,
-    Action<int> ShowSettings);
+    Action<int> ShowSettings,
+    Func<string, string> GameMode);
 
 /// <summary>
 /// Local control channel (named pipe, current user only) so the app can be driven from a
@@ -128,9 +129,23 @@ internal sealed partial class ControlServer : IDisposable
             case "status":
                 return _manager.DescribeStatus();
             case "perf":
-                return PerfInfo.Describe();
+                return arg switch
+                {
+                    "threads" => PerfDetails.DescribeThreads(),
+                    "memory" => PerfDetails.DescribeMemory(),
+                    "gc" => PerfDetails.CollectAggressively(),
+                    _ => PerfInfo.Describe(),
+                };
             case "sensors":
                 return _sensors.Describe();
+            case "fault":
+                // Test of the fault isolation: fault <widget id> post|render|apply
+                return parts.Length >= 3 ? _manager.InjectFault(arg, parts[2].ToLowerInvariant()) : "usage: fault <widget id> post|render|apply";
+            case "game-mode":
+                // Test: game-mode on|off forces it, auto goes back to detection; no argument reports.
+                return _hooks.GameMode(arg);
+            case "faults":
+                return _manager.Health.Describe(DateTime.UtcNow);
             case "cpu-metric":
                 if (arg is "utility" or "time")
                     _sensors.CpuMetric = arg == "time" ? CpuMetric.Time : CpuMetric.Utility;
@@ -233,9 +248,9 @@ internal sealed partial class ControlServer : IDisposable
                 Application.Current.Dispatcher.BeginInvoke(() => Application.Current.Shutdown());
                 return "bye";
             default:
-                return "commands: ping | status | perf | sensors | cpu-metric [utility|time] | flyout [taskbar#] | " +
+                return "commands: ping | status | perf [threads|memory|gc] | sensors | cpu-metric [utility|time] | flyout [taskbar#] | " +
                        "media-flyout [taskbar#] | audio-flyout [taskbar#] | flyout-hide | audio | audio-default i | audio-volume 0-100 | mic-toggle | " +
-                       "settings [page#] | settings-get | settings-set path json | autostart [on|off] | media | media-toggle | media-next | media-prev | media-seek s | viz | " +
+                       "fault <widget> post|render|apply | faults | game-mode [on|off|auto] | settings [page#] | settings-get | settings-set path json | autostart [on|off] | media | media-toggle | media-next | media-prev | media-seek s | viz | " +
                        "viz-force [on|off] | viz-device-change | keys | osd [caps|num|scroll|insert|mic] [taskbar#] | rebuild | reprobe | freeze-taskbar [s] | freeze-main [s] | exit";
         }
     }

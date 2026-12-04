@@ -20,17 +20,22 @@ public sealed class TaskbarManager : IDisposable
 {
     private static readonly TimeSpan TickInterval = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan ProbeInterval = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan RelaxedTickInterval = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan RelaxedProbeInterval = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan ProbeBudget = TimeSpan.FromMilliseconds(1200);
     private static readonly TimeSpan Debounce = TimeSpan.FromMilliseconds(300);
     private static readonly TimeSpan FallbackGrace = TimeSpan.FromSeconds(10);
 
     private volatile Func<TaskbarInfo, IReadOnlyList<ModuleDefinition>> _modulesFor;
     private readonly Dictionary<nint, State> _states = new();
+    private readonly List<TaskbarHost> _uiHosts = new(); // taskbar UI thread only
     private readonly AutoResetEvent _signal = new(false);
     private readonly Thread _watcher;
     private volatile bool _stop;
+    private volatile bool _relaxed;
     private int _rebuildRequested;
     private int _reprobeRequested;
+    private int _reapplyRequested;
     private volatile string _reason = string.Empty;
     private volatile IReadOnlyList<TaskbarStatus> _status = [];
 
@@ -47,11 +52,33 @@ public sealed class TaskbarManager : IDisposable
     public TaskbarManager(Func<TaskbarInfo, IReadOnlyList<ModuleDefinition>> modulesFor)
     {
         _modulesFor = modulesFor;
-        Ui = new TaskbarUiThread();
+        Ui = new TaskbarUiThread { FaultHandler = OnUiThreadFault };
+        Ui.FaultStorm += () => RequestRebuild("repeated unattributed errors on the taskbar UI thread");
         _watcher = new Thread(WatchLoop) { Name = "Pulse.TaskbarWatcher", IsBackground = true };
     }
 
     public TaskbarUiThread Ui { get; }
+
+    /// <summary>
+    /// Game mode: look for taskbar changes every 3 s instead of every second, and measure the
+    /// taskbar content every 10 s instead of 2. Display changes and Explorer restarts still
+    /// react at once (they signal the watcher).
+    /// </summary>
+    public bool Relaxed
+    {
+        get => _relaxed;
+        set => _relaxed = value;
+    }
+
+    /// <summary>Which widgets failed, which are paused and which are off.</summary>
+    public ModuleHealth Health { get; } = new();
+
+    /// <summary>
+    /// A widget failed and was taken off every taskbar (raised on the taskbar UI thread; marshal
+    /// before touching other UI). It comes back after <see cref="FaultDecision.RestartAfter"/>,
+    /// or stays off when <see cref="FaultDecision.Disabled"/>.
+    /// </summary>
+    public event Action<FaultDecision, Exception>? ModuleFaulted;
 
     public IReadOnlyList<TaskbarStatus> Status => _status;
 
@@ -69,10 +96,44 @@ public sealed class TaskbarManager : IDisposable
     }
 
     /// <summary>Use a new set of widgets per taskbar: every widget window is recreated.</summary>
+    /// Faults are forgotten: the change may be the user's fix or retry.
     public void Configure(Func<TaskbarInfo, IReadOnlyList<ModuleDefinition>> modulesFor, string reason)
     {
         _modulesFor = modulesFor;
+        Health.Reset();
         RequestRebuild(reason);
+    }
+
+    /// <summary>
+    /// Test hook for fault isolation: makes a widget fail. "post": an exception from a callback on
+    /// the taskbar UI thread (like a failing update handler); "render": its window throws while
+    /// rendering, every frame; "apply": its next layout update throws.
+    /// </summary>
+    public string InjectFault(string moduleId, string kind)
+    {
+        switch (kind)
+        {
+            case "post":
+                Ui.Post(() => throw new InjectedFaultException(moduleId, kind));
+                return $"posted a throwing callback for '{moduleId}'";
+            case "render":
+                Ui.Post(() =>
+                {
+                    int count = _uiHosts.Count(h => h.InjectRenderFault(moduleId));
+                    Log.Warn($"FAULT TEST: '{moduleId}' set to throw while rendering on {count} taskbar(s)");
+                });
+                return $"'{moduleId}' will throw while rendering";
+            case "apply":
+                Ui.Post(() =>
+                {
+                    foreach (var host in _uiHosts) host.InjectApplyFault(moduleId);
+                    Interlocked.Exchange(ref _reapplyRequested, 1);
+                    _signal.Set();
+                });
+                return $"the next layout update of '{moduleId}' will throw";
+            default:
+                return "usage: fault <widget id> post|render|apply";
+        }
     }
 
     /// <summary>Measure the taskbars again right away (settings change, work area change).</summary>
@@ -119,7 +180,7 @@ public sealed class TaskbarManager : IDisposable
         Log.Info("Taskbar watcher started");
         while (!_stop)
         {
-            bool signaled = _signal.WaitOne(TickInterval);
+            bool signaled = _signal.WaitOne(_relaxed ? RelaxedTickInterval : TickInterval);
             if (_stop) break;
             if (signaled)
             {
@@ -136,6 +197,9 @@ public sealed class TaskbarManager : IDisposable
     private void Tick()
     {
         var sw = Stopwatch.StartNew();
+        var now = DateTime.UtcNow;
+        foreach (var id in Health.TakeDueRestarts(now)) Log.Info($"Widget '{id}' comes back after its pause");
+        bool reapply = Interlocked.Exchange(ref _reapplyRequested, 0) == 1;
         bool rebuild = Interlocked.Exchange(ref _rebuildRequested, 0) == 1;
         bool reprobeAll = Interlocked.Exchange(ref _reprobeRequested, 0) == 1 || rebuild;
         if (rebuild)
@@ -190,6 +254,7 @@ public sealed class TaskbarManager : IDisposable
                 forceProbe = true;
             }
 
+            if (reapply) st.NeedsApply = true;
             StartProbeIfDue(st, forceProbe);
             active.Add(st);
         }
@@ -205,7 +270,9 @@ public sealed class TaskbarManager : IDisposable
             if (st.Probe is { HasData: true } probe)
             {
                 var input = new TaskbarLayoutInput(st.Info.Bounds, st.Info.Scale, st.Info.Edge, probe.Obstacles, probe.MainCluster);
-                var layout = LayoutEngine.Compute(input, st.Host.Requests);
+                // A widget paused after a fault leaves its space to the others until it comes back.
+                var requests = st.Host.Requests.Where(r => Health.IsAvailable(r.Id, now)).ToList();
+                var layout = LayoutEngine.Compute(input, requests, previous: st.Layout);
                 var host = st.Host;
                 if (st.NeedsApply || !layout.SameAs(st.Layout))
                 {
@@ -235,7 +302,7 @@ public sealed class TaskbarManager : IDisposable
     {
         if (st.Pending is not null) return; // still running from an earlier tick
         if (st.Host.Requests.Count == 0) return; // no widgets on this taskbar (turned off in the settings)
-        if (!force && DateTime.UtcNow - st.LastProbeAt < ProbeInterval) return;
+        if (!force && DateTime.UtcNow - st.LastProbeAt < (_relaxed ? RelaxedProbeInterval : ProbeInterval)) return;
         var info = st.Info;
         st.LastProbeAt = DateTime.UtcNow;
         st.Pending = Task.Run(() => TaskbarProbe.Probe(info));
@@ -298,13 +365,51 @@ public sealed class TaskbarManager : IDisposable
             Log.Error($"Could not decide the widgets of taskbar #{index}", ex);
             modules = [];
         }
-        return new(info.Hwnd, new WidgetContext(index, info.IsPrimary, info.MonitorName), modules);
+        var host = new TaskbarHost(info.Hwnd, new WidgetContext(index, info.IsPrimary, info.MonitorName), modules,
+                                   id => Health.IsAvailable(id, DateTime.UtcNow), OnWidgetFault);
+        Ui.Post(() => _uiHosts.Add(host));
+        return host;
     }
 
     private void DisposeHost(State st)
     {
         var host = st.Host;
-        Ui.Post(host.Dispose);
+        Ui.Post(() =>
+        {
+            _uiHosts.Remove(host);
+            host.Dispose();
+        });
+    }
+
+    /// <summary>Taskbar UI thread: an exception nothing caught. True when a widget was found at fault.</summary>
+    private bool OnUiThreadFault(Exception exception)
+    {
+        var map = FaultAttribution.Map(_uiHosts.SelectMany(h => h.Views));
+        if (FaultAttribution.Find(exception, map) is not { } id) return false;
+        OnWidgetFault(id, exception);
+        return true;
+    }
+
+    /// <summary>Taskbar UI thread: take the widget off every taskbar now, then let the next tick lay out the rest.</summary>
+    private void OnWidgetFault(string id, Exception exception)
+    {
+        foreach (var host in _uiHosts) host.RemoveWidget(id);
+
+        var decision = Health.RecordFault(id, DateTime.UtcNow);
+        if (decision is null)
+        {
+            // The same failure again (queued updates of the removed widget, say): already handled.
+            Log.Info($"Widget '{id}' failed again while off: {exception.GetType().Name}: {exception.Message}");
+            return;
+        }
+
+        string what = decision.Disabled
+            ? $"turned off after {decision.FaultCount} faults in {ModuleHealth.Window.TotalMinutes:0} min (until the settings change or Pulse restarts)"
+            : $"restarting in {decision.RestartAfter!.Value.TotalSeconds:0} s (fault {decision.FaultCount} of {ModuleHealth.DisableAt} allowed in {ModuleHealth.Window.TotalMinutes:0} min)";
+        Log.Error($"Widget '{id}' failed; the other widgets keep running. It is {what}", exception);
+        try { ModuleFaulted?.Invoke(decision, exception); }
+        catch (Exception ex) { Log.Error("ModuleFaulted handler failed", ex); }
+        _signal.Set(); // lay out without it right away
     }
 
     public void Dispose()
@@ -314,7 +419,11 @@ public sealed class TaskbarManager : IDisposable
         _watcher.Join(TimeSpan.FromSeconds(3));
         var hosts = _states.Values.Select(s => s.Host).ToList();
         _states.Clear();
-        Ui.TryInvoke(() => hosts.ForEach(h => h.Dispose()), TimeSpan.FromSeconds(2));
+        Ui.TryInvoke(() =>
+        {
+            hosts.ForEach(h => h.Dispose());
+            _uiHosts.Clear();
+        }, TimeSpan.FromSeconds(2));
         Ui.Dispose();
     }
 

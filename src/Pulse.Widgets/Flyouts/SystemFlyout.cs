@@ -107,14 +107,14 @@ public sealed class SystemFlyout : FlyoutWindow
             _gpuRight.Text = string.Join(" · ", new[]
             {
                 g.TemperatureC is { } t ? $"{t:0} °C" : null,
-                g.PowerWatts is { } w ? $"{Format.Number(w)} W" : null,
+                g.PowerPercent is { } power ? $"TDP {power:0}%" : null,
             }.Where(x => x is not null));
             _gpuEngine.Text = g.BusiestEngine is { } engine ? "legterheltebb: " + EngineName(engine) : "";
             _gpuDetails.Text = string.Join(" · ", new[]
             {
                 g.DedicatedUsedBytes is { } used ? $"VRAM {Format.Bytes(used)}" + (g.DedicatedTotalBytes is { } total ? $" / {Format.Bytes(total)}" : "") : null,
                 g.CoreClockMHz is { } clock ? $"{clock:0} MHz" : null,
-                g.FanPercent is { } fan ? $"ventilátor {fan:0}%" : null,
+                g.FanRpm is { } fan ? (fan > 0 ? $"ventilátor {fan:0} rpm" : "ventilátor áll") : null,
             }.Where(x => x is not null));
         }
         _sensors.GpuHistory.CopyLatest(_gpuHistory);

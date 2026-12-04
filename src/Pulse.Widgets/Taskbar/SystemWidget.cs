@@ -9,6 +9,7 @@ using Pulse.Sensors.Model;
 using Pulse.Taskbar.Hosting;
 using Pulse.Taskbar.Layout;
 using Pulse.Widgets.Theme;
+using Pulse.Core.Settings;
 
 namespace Pulse.Widgets.Taskbar;
 
@@ -22,7 +23,7 @@ public sealed record WidgetActivation(WidgetContext Context, RectPx Rect, Taskba
 public sealed class SystemWidget : IWidgetView, IDisposable
 {
     public static readonly ModuleRequest Request = new(
-        Id: "system",
+        Id: WidgetIds.System,
         Priority: 20,
         PreferredZone: ZoneKind.AfterIcons,
         FullDip: SystemStrip.FullWidth,

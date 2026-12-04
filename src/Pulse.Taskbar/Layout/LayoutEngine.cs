@@ -8,10 +8,17 @@ public static class LayoutEngine
 {
     private static readonly SizeLevel[] DegradeSteps = [SizeLevel.Compact, SizeLevel.Icon, SizeLevel.Hidden];
 
+    /// <param name="previous">
+    /// The layout this one replaces. Modules shrink as soon as space runs out, but only grow back
+    /// when the bigger size fits with <see cref="LayoutOptions.GrowHysteresisDip"/> to spare, so a
+    /// zone whose length wobbles around a threshold (icons coming and going) does not make them
+    /// flip between sizes.
+    /// </param>
     public static TaskbarLayoutResult Compute(
         TaskbarLayoutInput input,
         IReadOnlyList<ModuleRequest> modules,
-        LayoutOptions? options = null)
+        LayoutOptions? options = null,
+        TaskbarLayoutResult? previous = null)
     {
         options ??= LayoutOptions.Default;
         var axis = Axis.For(input);
@@ -41,7 +48,7 @@ public static class LayoutEngine
         {
             var zone = zones.First(z => z.Kind == kind);
             var ordered = members.OrderByDescending(m => m.Priority).ThenBy(m => m.Id, StringComparer.Ordinal).ToList();
-            var levels = ordered.ToDictionary(m => m.Id, _ => SizeLevel.Full);
+            var levels = ordered.ToDictionary(m => m.Id, m => m.MaxLevel == SizeLevel.Hidden ? SizeLevel.Icon : m.MaxLevel);
             int usable = zone.Length - 2 * edgeGap;
 
             int Total()
@@ -59,6 +66,18 @@ public static class LayoutEngine
                 {
                     if (levels[m.Id] < step) levels[m.Id] = step;
                     if (Total() <= usable) break;
+                }
+            }
+
+            if (previous is not null)
+            {
+                var growing = ordered
+                    .Where(m => previous.Find(m.Id) is { } p && p.Zone == kind && p.Level > levels[m.Id])
+                    .ToList();
+                if (growing.Count > 0 && usable - Total() < Px(options.GrowHysteresisDip))
+                {
+                    // Too tight to grow back yet; the previous (smaller) sizes fit with room to spare.
+                    foreach (var m in growing) levels[m.Id] = previous.Find(m.Id)!.Level;
                 }
             }
 

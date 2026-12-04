@@ -35,7 +35,7 @@ public abstract partial class FlyoutWindow : Window
     {
         _name = name;
         _width = width;
-        Palette = Palette.ForApps();
+        Palette = Palette.ForPanels();
 
         Title = title;
         WindowStyle = WindowStyle.ToolWindow; // keeps it out of Alt+Tab

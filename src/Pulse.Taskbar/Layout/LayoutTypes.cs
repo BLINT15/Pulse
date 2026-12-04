@@ -47,6 +47,9 @@ public sealed record ModuleRequest(
     double CompactDip,
     double IconDip)
 {
+    /// <summary>The largest level allowed (the user's size limit); the module still shrinks below it.</summary>
+    public SizeLevel MaxLevel { get; init; } = SizeLevel.Full;
+
     public double LengthDip(SizeLevel level) => level switch
     {
         SizeLevel.Full => FullDip,
@@ -61,7 +64,8 @@ public sealed record LayoutOptions(
     double ModuleGapDip = 6,
     double CrossPaddingDip = 4,
     double MinZoneDip = 24,
-    double MergeToleranceDip = 4)
+    double MergeToleranceDip = 4,
+    double GrowHysteresisDip = 16)
 {
     public static LayoutOptions Default { get; } = new();
 }

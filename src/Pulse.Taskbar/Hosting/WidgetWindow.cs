@@ -60,6 +60,9 @@ internal sealed class WidgetWindow : IDisposable
         $"hwnd=0x{Hwnd:X} style=0x{Native.GetWindowLongPtr(Hwnd, Native.GWL_STYLE):X8} " +
         $"exstyle=0x{Native.GetWindowLongPtr(Hwnd, Native.GWL_EXSTYLE):X8} parent=0x{Native.GetParent(Hwnd):X}";
 
+    /// <summary>Test hook: swaps the visual tree (see <see cref="TaskbarHost.InjectRenderFault"/>).</summary>
+    public void ReplaceContent(FrameworkElement content) => _source.RootVisual = content;
+
     /// <summary>Moves/resizes to a rectangle given in physical screen pixels.</summary>
     public void Place(RectPx screen, bool visible)
     {
@@ -125,4 +128,11 @@ internal sealed class WidgetWindow : IDisposable
         if (!_source.IsDisposed) _source.Dispose();
         IsAlive = false;
     }
+}
+
+/// <summary>Throws from <see cref="OnRender"/>, i.e. on every render pass, to test fault isolation.</summary>
+internal sealed class FaultingElement(string moduleId) : FrameworkElement
+{
+    protected override void OnRender(DrawingContext drawingContext) =>
+        throw new InjectedFaultException(moduleId, "render");
 }

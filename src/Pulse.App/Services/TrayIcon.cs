@@ -23,8 +23,10 @@ internal sealed unsafe partial class TrayIcon : IDisposable
     private const int CallbackMessage = WM_APP + 1;
     private const int NIN_SELECT = 0x0400;
     private const int NIN_KEYSELECT = 0x0401;
+    private const int NIN_BALLOONUSERCLICK = 0x0405;
     private const uint NIM_ADD = 0, NIM_MODIFY = 1, NIM_DELETE = 2, NIM_SETVERSION = 4;
-    private const uint NIF_MESSAGE = 0x1, NIF_ICON = 0x2, NIF_TIP = 0x4, NIF_SHOWTIP = 0x80;
+    private const uint NIF_MESSAGE = 0x1, NIF_ICON = 0x2, NIF_TIP = 0x4, NIF_INFO = 0x10, NIF_SHOWTIP = 0x80;
+    private const uint NIIF_WARNING = 0x2, NIIF_RESPECT_QUIET_TIME = 0x80;
     private const uint NOTIFYICON_VERSION_4 = 4;
     private const uint MF_STRING = 0x0, MF_SEPARATOR = 0x800;
     private const uint TPM_RIGHTBUTTON = 0x2, TPM_RETURNCMD = 0x100, TPM_BOTTOMALIGN = 0x20;
@@ -87,6 +89,24 @@ internal sealed unsafe partial class TrayIcon : IDisposable
         }
     }
 
+    /// <summary>
+    /// A notification from the tray icon (a toast on Windows 11; held back during quiet time,
+    /// e.g. while a game runs full screen). Clicking it does what clicking the icon does.
+    /// </summary>
+    public void ShowWarning(string title, string text)
+    {
+        if (!_added)
+        {
+            Log.Warn($"Tray notification not shown (no tray icon): {title}: {text}");
+            return;
+        }
+        var data = NewData(NIF_INFO);
+        data.dwInfoFlags = NIIF_WARNING | NIIF_RESPECT_QUIET_TIME;
+        text.AsSpan(0, Math.Min(text.Length, 255)).CopyTo(new Span<char>(data.szInfo, 256));
+        title.AsSpan(0, Math.Min(title.Length, 63)).CopyTo(new Span<char>(data.szInfoTitle, 64));
+        if (!Shell_NotifyIcon(NIM_MODIFY, &data)) Log.Warn($"Tray notification failed: {title}");
+    }
+
     private NOTIFYICONDATAW NewData(uint flags)
     {
         var data = new NOTIFYICONDATAW
@@ -113,6 +133,7 @@ internal sealed unsafe partial class TrayIcon : IDisposable
             {
                 case NIN_SELECT:
                 case NIN_KEYSELECT:
+                case NIN_BALLOONUSERCLICK:
                     Run(_onClick, "click");
                     break;
                 case WM_CONTEXTMENU:

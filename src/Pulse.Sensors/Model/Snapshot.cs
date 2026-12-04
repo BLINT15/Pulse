@@ -31,12 +31,10 @@ public sealed record GpuReading(
     ulong? DedicatedUsedBytes,
     ulong? DedicatedTotalBytes,
     double? TemperatureC,
-    double? PowerWatts,
-    double? PowerLimitWatts,
-    double? FanPercent,
+    double? PowerPercent, // of the board's power limit
+    double? FanRpm,
     double? CoreClockMHz,
-    double? MemoryClockMHz,
-    double? NvmlUtilizationPercent);
+    double? MemoryClockMHz);
 
 public sealed record NetworkReading(double ReceiveBytesPerSec, double SendBytesPerSec, string AdapterSummary);
 
@@ -72,4 +70,4 @@ public sealed record MachineInfo(
     IReadOnlyList<LogicalCore> Cores,
     double? BaseClockMHz,
     string? GpuName,
-    string? NvmlStatus);
+    string GpuStatus);

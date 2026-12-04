@@ -9,6 +9,7 @@ using Pulse.Taskbar.Hosting;
 using Pulse.Taskbar.Layout;
 using Pulse.Widgets.Taskbar;
 using Pulse.Widgets.Theme;
+using Pulse.Core.Settings;
 
 namespace Pulse.Widgets.Media;
 
@@ -25,7 +26,7 @@ public sealed record MediaWidgetOptions(bool Visualizer = true, bool CoverAccent
 public sealed class MediaWidget : IWidgetView, IDisposable
 {
     public static readonly ModuleRequest Request = new(
-        Id: "media",
+        Id: WidgetIds.Media,
         Priority: 30,
         PreferredZone: ZoneKind.BeforeIcons,
         FullDip: MediaLayout.FullWidth,

@@ -14,6 +14,7 @@ namespace Pulse.Taskbar.Hosting;
 public sealed class TaskbarUiThread : IDisposable
 {
     private readonly Thread _thread;
+    private readonly FaultRateLimiter _unattributed = new();
     private Dispatcher? _dispatcher;
 
     public TaskbarUiThread()
@@ -25,8 +26,11 @@ public sealed class TaskbarUiThread : IDisposable
             SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(_dispatcher));
             _dispatcher.UnhandledException += (_, e) =>
             {
-                Log.Error("Unhandled exception on taskbar UI thread", e.Exception);
                 e.Handled = true; // never let the taskbar thread die
+                bool dealtWith = false;
+                try { dealtWith = FaultHandler?.Invoke(e.Exception) == true; }
+                catch (Exception ex) { Log.Error("Taskbar UI thread fault handler failed", ex); }
+                if (!dealtWith) _unattributed.Report(e.Exception);
             };
             ready.Set();
             Dispatcher.Run();
@@ -41,6 +45,19 @@ public sealed class TaskbarUiThread : IDisposable
     }
 
     public Dispatcher Dispatcher => _dispatcher!;
+
+    /// <summary>
+    /// Called on this thread with every exception nothing else caught; returns true when it
+    /// found the widget at fault and dealt with it. Anything else is logged (rate-limited).
+    /// </summary>
+    public Func<Exception, bool>? FaultHandler { get; set; }
+
+    /// <summary>Raised (on this thread) when exceptions nobody could attribute keep coming.</summary>
+    public event Action? FaultStorm
+    {
+        add => _unattributed.Storm += value;
+        remove => _unattributed.Storm -= value;
+    }
 
     public bool IsCurrentThread => Thread.CurrentThread == _thread;
 
@@ -68,5 +85,40 @@ public sealed class TaskbarUiThread : IDisposable
         if (_dispatcher is null) return;
         _dispatcher.BeginInvokeShutdown(DispatcherPriority.Send);
         _thread.Join(TimeSpan.FromSeconds(2));
+    }
+}
+
+/// <summary>
+/// Logs unattributed exceptions without flooding the log (a render bug throws every frame) and
+/// raises <see cref="Storm"/> when they keep coming, at most once a minute, so the owner can
+/// recreate every widget.
+/// </summary>
+internal sealed class FaultRateLimiter
+{
+    private const int LoggedPerMinute = 5;
+    private const int StormPerMinute = 30;
+    private DateTime _windowStart;
+    private int _count;
+    private bool _stormRaised;
+
+    public event Action? Storm;
+
+    public void Report(Exception exception)
+    {
+        var now = DateTime.UtcNow;
+        if (now - _windowStart >= TimeSpan.FromMinutes(1))
+        {
+            if (_count > LoggedPerMinute) Log.Warn($"{_count - LoggedPerMinute} more unhandled exception(s) on the taskbar UI thread were not logged");
+            _windowStart = now;
+            _count = 0;
+            _stormRaised = false;
+        }
+        _count++;
+        if (_count <= LoggedPerMinute) Log.Error("Unhandled exception on taskbar UI thread", exception);
+        if (_count >= StormPerMinute && !_stormRaised)
+        {
+            _stormRaised = true;
+            Storm?.Invoke();
+        }
     }
 }

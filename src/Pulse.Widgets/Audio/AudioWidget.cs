@@ -7,6 +7,7 @@ using Pulse.Taskbar.Hosting;
 using Pulse.Taskbar.Layout;
 using Pulse.Widgets.Taskbar;
 using Pulse.Widgets.Theme;
+using Pulse.Core.Settings;
 
 namespace Pulse.Widgets.Audio;
 
@@ -18,7 +19,7 @@ namespace Pulse.Widgets.Audio;
 public sealed class AudioWidget : IWidgetView, IDisposable
 {
     public static readonly ModuleRequest Request = new(
-        Id: "audio",
+        Id: WidgetIds.Audio,
         Priority: 10, // shrinks before the system and media widgets
         PreferredZone: ZoneKind.AfterIcons,
         FullDip: AudioLayout.FullWidth,

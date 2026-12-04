@@ -5,22 +5,34 @@ namespace Pulse.Taskbar.Hosting;
 
 /// <summary>
 /// All widget windows on one taskbar. Methods run on the taskbar UI thread only;
-/// <see cref="IsBroken"/> may be read from any thread.
+/// <see cref="IsBroken"/> and <see cref="Requests"/> may be read from any thread.
+/// A widget that throws while being created or updated is removed and reported; the others stay.
 /// </summary>
 internal sealed class TaskbarHost : IDisposable
 {
     private readonly Dictionary<string, (WidgetWindow Window, IWidgetView View)> _widgets = new();
     private readonly IReadOnlyList<ModuleDefinition> _modules;
+    private readonly Func<string, bool> _isAvailable;
+    private readonly Action<string, Exception> _onFault;
     private volatile bool _broken;
     private bool _disposing;
+    private string? _faultNextApply;
 
-    public TaskbarHost(nint taskbarHwnd, WidgetContext context, IReadOnlyList<ModuleDefinition> modules)
+    /// <param name="isAvailable">False for a module paused or turned off after faults: it is not shown.</param>
+    /// <param name="onFault">Called (on this thread) when a widget throws; the widget is already removed.</param>
+    public TaskbarHost(nint taskbarHwnd, WidgetContext context, IReadOnlyList<ModuleDefinition> modules,
+                       Func<string, bool> isAvailable, Action<string, Exception> onFault)
     {
         TaskbarHwnd = taskbarHwnd;
         Context = context;
         _modules = modules;
+        _isAvailable = isAvailable;
+        _onFault = onFault;
         Requests = modules.Select(m => m.Request).ToList();
     }
+
+    /// <summary>The live widgets' view types, to tell which widget an exception came from.</summary>
+    public IEnumerable<(string Id, Type ViewType)> Views => _widgets.Select(w => (w.Key, w.Value.View.GetType()));
 
     public IReadOnlyList<ModuleRequest> Requests { get; }
 
@@ -36,22 +48,86 @@ internal sealed class TaskbarHost : IDisposable
 
         foreach (var placement in layout.Placements)
         {
-            bool visible = placement.Level != SizeLevel.Hidden;
-            if (!_widgets.TryGetValue(placement.Id, out var widget))
+            // A layout posted before a fault may still name a module that is paused now.
+            if (!_isAvailable(placement.Id))
             {
-                if (!visible) continue;
-                var definition = _modules.First(m => m.Request.Id == placement.Id);
-                var view = definition.CreateView(Context);
-                var window = new WidgetWindow(TaskbarHwnd, placement.Id, view.Element);
-                window.Destroyed += OnWindowDestroyed;
-                widget = (window, view);
-                _widgets[placement.Id] = widget;
-                Log.Info($"Widget '{placement.Id}' created on taskbar #{Context.TaskbarIndex} ({Context.MonitorName}): {window.Describe()}");
+                RemoveWidget(placement.Id);
+                continue;
             }
 
-            widget.View.Apply(new WidgetState(placement.Level, scale, edge, placement.Rect));
-            widget.Window.Place(placement.Rect, visible);
+            bool visible = placement.Level != SizeLevel.Hidden;
+            try
+            {
+                if (!_widgets.TryGetValue(placement.Id, out var widget))
+                {
+                    if (!visible) continue;
+                    widget = Create(placement.Id);
+                }
+
+                if (_faultNextApply == placement.Id)
+                {
+                    _faultNextApply = null;
+                    throw new InjectedFaultException(placement.Id, "apply");
+                }
+                widget.View.Apply(new WidgetState(placement.Level, scale, edge, placement.Rect));
+                widget.Window.Place(placement.Rect, visible);
+            }
+            catch (Exception ex)
+            {
+                RemoveWidget(placement.Id);
+                _onFault(placement.Id, ex);
+            }
         }
+    }
+
+    private (WidgetWindow Window, IWidgetView View) Create(string id)
+    {
+        var definition = _modules.First(m => m.Request.Id == id);
+        var view = definition.CreateView(Context);
+        try
+        {
+            var window = new WidgetWindow(TaskbarHwnd, id, view.Element);
+            window.Destroyed += OnWindowDestroyed;
+            _widgets[id] = (window, view);
+            Log.Info($"Widget '{id}' created on taskbar #{Context.TaskbarIndex} ({Context.MonitorName}): {window.Describe()}");
+            return (window, view);
+        }
+        catch
+        {
+            (view as IDisposable)?.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>Takes a widget off this taskbar right away (after a fault). False if it was not there.</summary>
+    public bool RemoveWidget(string id)
+    {
+        if (_faultNextApply == id) _faultNextApply = null; // a test fault is one fault, not one per taskbar
+        if (!_widgets.Remove(id, out var widget)) return false;
+        try { (widget.View as IDisposable)?.Dispose(); }
+        catch (Exception ex) { Log.Error($"Disposing widget '{id}' failed", ex); }
+        try
+        {
+            widget.Window.Destroyed -= OnWindowDestroyed; // our own doing, not Explorer's
+            widget.Window.Dispose();
+        }
+        catch (Exception ex) { Log.Error($"Destroying the window of widget '{id}' failed", ex); }
+        Log.Info($"Widget '{id}' removed from taskbar #{Context.TaskbarIndex}");
+        return true;
+    }
+
+    /// <summary>Test: the widget's next layout update throws.</summary>
+    public void InjectApplyFault(string id)
+    {
+        if (_widgets.ContainsKey(id)) _faultNextApply = id;
+    }
+
+    /// <summary>Test: makes the widget's window throw while rendering, every frame, like a real bug would.</summary>
+    public bool InjectRenderFault(string id)
+    {
+        if (!_widgets.TryGetValue(id, out var widget)) return false;
+        widget.Window.ReplaceContent(new FaultingElement(id));
+        return true;
     }
 
     public int EnsureOnTop()

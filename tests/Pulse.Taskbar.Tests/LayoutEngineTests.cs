@@ -169,4 +169,84 @@ public class LayoutEngineTests
 
         Assert.True(a.SameAs(b));
     }
+
+    // ---- size limit and hysteresis (F4) ----------------------------------------------------------
+
+    /// <summary>After-icons zone from the icons (1811) to a tray starting at <paramref name="trayStart"/>.</summary>
+    private static TaskbarLayoutInput WithTrayAt(int trayStart) =>
+        new(PrimaryTaskbar, 1.0, TaskbarEdge.Bottom, [Icons, new RectPx(trayStart, 1392, 2560, 1440)], Icons);
+
+    [Fact]
+    public void Size_limit_caps_the_level_even_with_room_to_spare()
+    {
+        var limited = Module("sys") with { MaxLevel = SizeLevel.Compact };
+
+        var p = LayoutEngine.Compute(Primary(), [limited]).Placements[0];
+
+        Assert.Equal(SizeLevel.Compact, p.Level);
+        Assert.Equal(110, p.Rect.Width);
+    }
+
+    [Fact]
+    public void Size_limited_module_still_shrinks_when_needed()
+    {
+        // Zone 1811..1900 = 89 px, usable 73: compact (110) no, icon (40) yes.
+        var limited = Module("sys") with { MaxLevel = SizeLevel.Compact };
+
+        var p = LayoutEngine.Compute(WithTrayAt(1900), [limited]).Placements[0];
+
+        Assert.Equal(SizeLevel.Icon, p.Level);
+    }
+
+    [Fact]
+    public void Shrunk_module_grows_back_only_with_room_to_spare()
+    {
+        // Full needs 200 px; usable = zone - 16. Zone 1811..2030 = 219 -> usable 203: fits by 3 px.
+        var sys = Module("sys");
+        var squeezed = LayoutEngine.Compute(WithTrayAt(1980), [sys]);
+        Assert.Equal(SizeLevel.Compact, squeezed.Placements[0].Level);
+
+        var barelyFits = LayoutEngine.Compute(WithTrayAt(2030), [sys], previous: squeezed);
+        Assert.Equal(SizeLevel.Compact, barelyFits.Placements[0].Level); // 3 px spare < 16 DIP
+
+        var roomy = LayoutEngine.Compute(WithTrayAt(2050), [sys], previous: squeezed);
+        Assert.Equal(SizeLevel.Full, roomy.Placements[0].Level); // 23 px spare
+    }
+
+    [Fact]
+    public void Without_a_previous_layout_the_biggest_fitting_size_wins()
+    {
+        var p = LayoutEngine.Compute(WithTrayAt(2030), [Module("sys")]).Placements[0];
+
+        Assert.Equal(SizeLevel.Full, p.Level);
+    }
+
+    [Fact]
+    public void Shrinking_is_never_delayed()
+    {
+        var sys = Module("sys");
+        var full = LayoutEngine.Compute(WithTrayAt(2329), [sys]);
+        Assert.Equal(SizeLevel.Full, full.Placements[0].Level);
+
+        // Zone 1811..2020 = 209, usable 193 < 200: must shrink at once.
+        var tight = LayoutEngine.Compute(WithTrayAt(2020), [sys], previous: full);
+
+        Assert.Equal(SizeLevel.Compact, tight.Placements[0].Level);
+    }
+
+    [Fact]
+    public void Wobbling_zone_does_not_flip_sizes()
+    {
+        var sys = Module("sys");
+        TaskbarLayoutResult? previous = null;
+        var levels = new List<SizeLevel>();
+        // The tray edge moves back and forth by 10 px around the Full threshold (1811 + 16 + 200 = 2027).
+        foreach (int trayStart in new[] { 2020, 2030, 2020, 2030, 2025, 2034 })
+        {
+            previous = LayoutEngine.Compute(WithTrayAt(trayStart), [sys], previous: previous);
+            levels.Add(previous.Placements[0].Level);
+        }
+
+        Assert.All(levels, l => Assert.Equal(SizeLevel.Compact, l));
+    }
 }

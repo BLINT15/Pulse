@@ -8,6 +8,7 @@ C#, .NET 10, WPF. Munkanév.
 - F1 jelentés (rendszermonitor): [docs/F1-jelentes.md](docs/F1-jelentes.md)
 - F2 jelentés (média): [docs/F2-jelentes.md](docs/F2-jelentes.md)
 - F3 jelentés (hang, beállítások, tálcaikon): [docs/F3-jelentes.md](docs/F3-jelentes.md)
+- F4 jelentés (monitoronkénti widgetek, hibatűrés, témák, játékmód, memória): [docs/F4-jelentes.md](docs/F4-jelentes.md)
 
 ## Build és futtatás
 
@@ -16,7 +17,8 @@ C#, .NET 10, WPF. Munkanév.
 .\src\Pulse.App\bin\Debug\net10.0-windows10.0.22621.0\Pulse.exe   # indítás (--dev: fejlesztői ablakkal, --spike: az F0 próbawidgettel is, --hw-render: hardveres renderelés)
 .\scripts\pulsectl.ps1 media                                        # a futó példány vezérlése (a parancsok listája: pulsectl.ps1 help)
 .\scripts\perflog.ps1                                               # a 10 percenként naplózott erőforrás-adatok táblázatban
-.\scripts\publish.ps1                                               # Release mappa: artifacts\publish\
+.\scripts\publish.ps1                                               # Release mappa: artifacts\publish\ (ReadyToRun, 4 MB-os GC gen0-keret)
+.\scripts\pulsectl.ps1 perf memory                                 # memória tulajdonosonként (perf threads: CPU szálanként, faults: widgethibák)
 ```
 
 A rendszer-widgetre (jobbra) kattintva nyílik a rendszerpanel. Innen indítható a Feladatkezelő és a fejlesztői ablak, és itt lehet kilépni.
@@ -24,6 +26,9 @@ A média widgeten (balra) a gombok vezérlik a lejátszást; a borítóra vagy a
 A hang widgeten (jobbra) a mikrofonra kattintva némíthatsz, máshová kattintva nyílik a hangpanel (kimenetváltás, hangerő); görgetéssel a hangerő változik.
 Mikrofonnémítás bárhonnan: **Ctrl+Alt+Shift+M** (a beállításokban átírható).
 Caps / Num / Scroll Lock vagy Insert lenyomásakor 2 másodpercre jelző jelenik meg annak a monitornak az alján, ahol éppen dolgozol.
+
+**Ha egy widget hibázik,** csak az tűnik el, és pár másodperc múlva újraindul. Ha 10 percen belül negyedszer is hibázik, kikapcsol (értesítést kapsz), és a beállítások módosításakor vagy a Pulse újraindításakor jön vissza.
+**Játékmód:** teljes képernyős alkalmazás (játék, film) mellett a Pulse ritkábban mér, és visszaadja a nélkülözhető memóriát (az „Általános” oldalon kikapcsolható).
 
 **Beállítások:** a tálcaikonra kattintva (a rejtett ikonok, ^ alatt), vagy a Pulse újbóli elindításával. Minden változás azonnal érvénybe lép. Fájl: `%APPDATA%\Pulse\settings.json`.
 

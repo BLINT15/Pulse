@@ -47,7 +47,7 @@ internal sealed class SettingsWindow : Window
     public SettingsWindow(SettingsServices services)
     {
         _services = services;
-        ThemeMode = ThemeMode.System;
+        ApplyTheme();
         Title = "Pulse – beállítások";
         Width = 920;
         Height = 680;
@@ -126,8 +126,10 @@ internal sealed class SettingsWindow : Window
         if (index >= 0 && index < _pages.Count) _nav.SelectedIndex = index;
     }
 
-    private void ShowPage()
+    /// <param name="keepScroll">Rebuild the page in place (a change on it altered other controls).</param>
+    private void ShowPage(bool keepScroll = false)
     {
+        double offset = _scroll.VerticalOffset;
         int index = Math.Max(0, _nav.SelectedIndex);
         var (_, title, build) = _pages[index];
         var page = new StackPanel();
@@ -141,14 +143,21 @@ internal sealed class SettingsWindow : Window
             page.Children.Add(Note($"Ez az oldal nem töltődött be: {ex.Message}", critical: true));
         }
         _page.Content = page;
-        _scroll.ScrollToTop();
+        if (keepScroll)
+            Dispatcher.BeginInvoke(() => _scroll.ScrollToVerticalOffset(offset), System.Windows.Threading.DispatcherPriority.Loaded);
+        else
+            _scroll.ScrollToTop();
     }
 
     /// <summary>A change from elsewhere (control pipe): show it, unless it came from this window.</summary>
     private void OnStoreChanged(PulseSettings old, PulseSettings now)
     {
         if (_changing) return;
-        Dispatcher.BeginInvoke(() => ShowPage());
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (now.Theme != old.Theme) ApplyTheme();
+            ShowPage(keepScroll: true);
+        });
     }
 
     private void Change(Func<PulseSettings, PulseSettings> change)
@@ -160,6 +169,13 @@ internal sealed class SettingsWindow : Window
     }
 
     private PulseSettings Current => _services.Store.Current;
+
+    private void ApplyTheme() => ThemeMode = Current.Theme switch
+    {
+        ThemeChoice.Light => ThemeMode.Light,
+        ThemeChoice.Dark => ThemeMode.Dark,
+        _ => ThemeMode.System,
+    };
 
     // ---- pages ---------------------------------------------------------------------------
 
@@ -191,6 +207,19 @@ internal sealed class SettingsWindow : Window
         };
         panel.Children.Add(Card("\uE7E8", "Indítás a Windows-zal", "A Pulse bejelentkezéskor magától elindul.", startSwitch, startNote));
 
+        panel.Children.Add(Group("Megjelenés"));
+        panel.Children.Add(Card("\uE706", "Téma", "A panelek és ez az ablak. A tálcawidgetek mindig a tálca színéhez igazodnak.",
+            Choice([(ThemeChoice.System, "A Windows szerint"), (ThemeChoice.Light, "Világos"), (ThemeChoice.Dark, "Sötét")], Current.Theme,
+                v =>
+                {
+                    Change(s => s with { Theme = v });
+                    ApplyTheme();
+                })));
+        panel.Children.Add(Card("\uE790", "Kiemelőszín", "A terhelést mutató sávok és grafikonok színe; magas terhelésnél sárga, majd piros. " +
+                                                  "A Windows színét a Pulse szükség szerint világosítja vagy sötétíti, hogy olvasható maradjon.",
+            Choice([(AccentChoice.Pulse, "Pulse-kék"), (AccentChoice.Windows, "A Windows kiemelőszíne")], Current.Accent,
+                v => Change(s => s with { Accent = v }))));
+
         panel.Children.Add(Group("Rendszerfigyelés"));
         panel.Children.Add(Card("\uE9D9", "Frissítés gyakorisága", "Milyen sűrűn mérje a Pulse a processzort, a memóriát, a hálózatot és a többit. Nyitott panel mellett mindig másodpercenként.",
             Choice([(1, "Másodpercenként"), (2, "2 másodpercenként"), (5, "5 másodpercenként")], Current.SensorIntervalSeconds,
@@ -198,6 +227,10 @@ internal sealed class SettingsWindow : Window
         panel.Children.Add(Card("\uE950", "Processzorterhelés", "A Feladatkezelő a „kihasználtságot” mutatja (frekvenciával súlyozva); a „processzoridő” a régi, idő alapú érték.",
             Choice([("utility", "Kihasználtság (mint a Feladatkezelő)"), ("time", "Processzoridő")], Current.CpuMetric,
                 v => Change(s => s with { CpuMetric = v }))));
+        panel.Children.Add(Card("\uE7FC", "Takarékos mód játék közben",
+            "Ha teljes képernyős alkalmazás (játék, vetítés, film) van elöl, a Pulse legfeljebb 5 másodpercenként mér, ritkábban figyeli a tálcát, " +
+            "és felszabadítja a nélkülözhető memóriát. A hangvizualizáció ilyenkor mindig szünetel.",
+            Switch(Current.QuietInFullscreen, on => Change(s => s with { QuietInFullscreen = on }))));
         return panel;
     }
 
@@ -215,8 +248,9 @@ internal sealed class SettingsWindow : Window
             s => s.AudioWidget, (s, w) => s with { AudioWidget = w }));
 
         panel.Children.Add(Group("Monitorok"));
+        panel.Children.Add(Note("Monitoronként kikapcsolhatod a widgeteket, vagy csak egyeseket hagyhatsz el; " +
+                                "a széles kijelzőn például mind elfér, a kisebbeken elég a rendszerwidget."));
         var names = MonitorNames.Read();
-        var disabled = Current.DisabledMonitors;
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var status in _services.Taskbars().OrderBy(t => t.Info.MonitorBounds.Left))
         {
@@ -225,10 +259,11 @@ internal sealed class SettingsWindow : Window
             string title = names.TryGetValue(info.MonitorName, out var friendly) ? friendly : info.MonitorName;
             string detail = $"{info.MonitorName} · {info.MonitorBounds.Width} × {info.MonitorBounds.Height} · {info.ScalePercent}%" +
                             (info.IsPrimary ? " · fő kijelző" : "");
-            panel.Children.Add(MonitorCard(info.MonitorName, title, detail, !disabled.Contains(info.MonitorName, StringComparer.OrdinalIgnoreCase)));
+            panel.Children.Add(MonitorCard(info.MonitorName, title, detail));
         }
-        foreach (var name in disabled.Where(d => !seen.Contains(d)))
-            panel.Children.Add(MonitorCard(name, name, "Most nincs csatlakoztatva.", on: false));
+        // Settings of monitors that are not connected now stay, and can be reset here.
+        foreach (var name in Current.Monitors.Keys.Where(m => !seen.Contains(m)).Order(StringComparer.OrdinalIgnoreCase))
+            panel.Children.Add(MonitorCard(name, name, "Most nincs csatlakoztatva."));
         if (seen.Count == 0) panel.Children.Add(Note("Most egy tálcát sem talál a Pulse."));
         return panel;
     }
@@ -343,27 +378,56 @@ internal sealed class SettingsWindow : Window
         var w = get(Current);
         var side = Choice([(WidgetSide.Left, "Bal oldal"), (WidgetSide.Right, "Jobb oldal")], w.Side,
             v => Change(s => set(s, get(s) with { Side = v })));
-        side.MinWidth = 130;
+        side.MinWidth = 120;
         side.IsEnabled = w.Enabled;
+        side.ToolTip = "A tálca melyik oldalán";
+        var size = Choice([(WidgetSize.Full, "Teljes méret"), (WidgetSize.Compact, "Tömör"), (WidgetSize.Icon, "Csak ikon")], w.MaxSize,
+            v => Change(s => set(s, get(s) with { MaxSize = v })));
+        size.MinWidth = 120;
+        size.Margin = new Thickness(8, 0, 0, 0);
+        size.IsEnabled = w.Enabled;
+        size.ToolTip = "Legfeljebb ekkora; ha kevés a hely, ennél is kisebb lesz";
         var row = new StackPanel { Orientation = Orientation.Horizontal };
         row.Children.Add(side);
+        row.Children.Add(size);
         var toggle = Switch(w.Enabled, on =>
         {
             Change(s => set(s, get(s) with { Enabled = on }));
             side.IsEnabled = on;
+            size.IsEnabled = on;
+            ShowPage(keepScroll: true); // the monitors' widget boxes follow
         });
         toggle.Margin = new Thickness(16, 0, 0, 0);
         row.Children.Add(toggle);
         return Card(glyph, title, description, row);
     }
 
-    private Border MonitorCard(string name, string title, string detail, bool on) =>
-        Card("\uE7F4", title, detail, Switch(on, enabled => Change(s => s with
+    /// <summary>A monitor: widgets on or off, and which of the (enabled) widgets it shows.</summary>
+    private Border MonitorCard(string name, string title, string detail)
+    {
+        var monitor = Current.Monitor(name);
+        var widgets = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
+        foreach (var (id, label) in new[] { (WidgetIds.System, "Rendszer"), (WidgetIds.Media, "Média"), (WidgetIds.Audio, "Hang") })
         {
-            DisabledMonitors = enabled
-                ? s.DisabledMonitors.Where(d => !string.Equals(d, name, StringComparison.OrdinalIgnoreCase)).ToArray()
-                : s.DisabledMonitors.Append(name).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
-        })));
+            bool globallyOn = Current.Widget(id).Enabled;
+            var box = Check(label, !monitor.HiddenWidgets.Contains(id), on =>
+                Change(s => s.WithMonitor(name, m => m with
+                {
+                    HiddenWidgets = on ? m.HiddenWidgets.Where(h => h != id).ToArray() : [.. m.HiddenWidgets, id],
+                })));
+            box.IsEnabled = monitor.Enabled && globallyOn;
+            box.MinWidth = 96; // three in a row next to the switch
+            box.Margin = new Thickness(0, 0, 8, 0);
+            if (!globallyOn) box.ToolTip = "Ez a widget mindenhol ki van kapcsolva (fent).";
+            widgets.Children.Add(box);
+        }
+        var toggle = Switch(monitor.Enabled, on =>
+        {
+            Change(s => s.WithMonitor(name, m => m with { Enabled = on }));
+            ShowPage(keepScroll: true);
+        });
+        return Card("\uE7F4", title, detail, toggle, below: widgets);
+    }
 
     /// <summary>One settings row: icon, title and description on the left, the control on the right.</summary>
     private static Border Card(string? glyph, string title, string? description, UIElement? control, string? note = null, UIElement? below = null)

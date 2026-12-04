@@ -19,6 +19,7 @@ public sealed class SensorService : IDisposable
     public const int HistoryLength = 300; // 5 minutes at 1 Hz
 
     private static readonly TimeSpan FastInterval = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan ThrottledInterval = TimeSpan.FromSeconds(5);
 
     private readonly PdhQuery _pdh;
     private readonly CpuProvider _cpu;
@@ -29,11 +30,13 @@ public sealed class SensorService : IDisposable
     private readonly nint _diskWrite;
     private readonly nint _diskIdle;
     private readonly Thread _thread;
-    private readonly ManualResetEventSlim _stop = new(false);
+    private readonly AutoResetEvent _signal = new(false); // stop, or a panel just opened
+    private volatile bool _stopping;
     private int _processDemand;
     private long _sequence;
     private long _intervalTicks = FastInterval.Ticks;
     private volatile SensorSnapshot? _latest;
+    private volatile bool _throttled;
 
     public SensorService()
     {
@@ -59,10 +62,10 @@ public sealed class SensorService : IDisposable
             Cores: cores,
             BaseClockMHz: baseMHz,
             GpuName: _gpu.Name,
-            NvmlStatus: _gpu.NvmlStatus);
+            GpuStatus: _gpu.Status);
 
         Log.Info($"Sensors: {Machine.CpuName}, {Machine.PhysicalCores} cores ({Machine.PerformanceCores}P+{Machine.EfficiencyCores}E), " +
-                 $"{Machine.LogicalProcessors} threads, base {Machine.BaseClockMHz} MHz; {_gpu.NvmlStatus}");
+                 $"{Machine.LogicalProcessors} threads, base {Machine.BaseClockMHz} MHz; {_gpu.Status}");
 
         _thread = new Thread(Run) { Name = "Pulse.Sensors", IsBackground = true, Priority = ThreadPriority.BelowNormal };
     }
@@ -85,6 +88,13 @@ public sealed class SensorService : IDisposable
         set => Interlocked.Exchange(ref _intervalTicks, Math.Clamp(value.Ticks, FastInterval.Ticks, TimeSpan.FromSeconds(10).Ticks));
     }
 
+    /// <summary>Game mode: sample at most every 5 s (an open panel still gets 1 s).</summary>
+    public bool Throttled
+    {
+        get => _throttled;
+        set => _throttled = value;
+    }
+
     public CpuMetric CpuMetric
     {
         get => _cpu.Metric;
@@ -96,10 +106,13 @@ public sealed class SensorService : IDisposable
 
     public void Start() => _thread.Start();
 
-    /// <summary>Turns on the (more expensive) top-process sampling until the token is disposed.</summary>
+    /// <summary>
+    /// Turns on the (more expensive) top-process sampling and the GPU details until the
+    /// token is disposed. The first request takes a sample right away instead of at the next tick.
+    /// </summary>
     public IDisposable RequestProcesses()
     {
-        Interlocked.Increment(ref _processDemand);
+        if (Interlocked.Increment(ref _processDemand) == 1) _signal.Set();
         return new Demand(this);
     }
 
@@ -108,7 +121,9 @@ public sealed class SensorService : IDisposable
         var next = Stopwatch.GetTimestamp();
         while (true)
         {
-            var interval = Volatile.Read(ref _processDemand) > 0 ? FastInterval : Interval;
+            var interval = Volatile.Read(ref _processDemand) > 0 ? FastInterval
+                : _throttled && Interval < ThrottledInterval ? ThrottledInterval
+                : Interval;
             next += (long)(interval.TotalSeconds * Stopwatch.Frequency);
             var wait = Stopwatch.GetElapsedTime(Stopwatch.GetTimestamp(), next);
             if (wait < TimeSpan.Zero)
@@ -117,7 +132,9 @@ public sealed class SensorService : IDisposable
                 next = Stopwatch.GetTimestamp();
                 wait = TimeSpan.Zero;
             }
-            if (_stop.Wait(wait)) break;
+            bool woken = _signal.WaitOne(wait);
+            if (_stopping) break;
+            if (woken) next = Stopwatch.GetTimestamp(); // a panel opened: sample now, then 1 s apart
 
             try
             {
@@ -143,7 +160,7 @@ public sealed class SensorService : IDisposable
             disk = new DiskReading(read, write, Math.Clamp(100 - (_pdh.Read(_diskIdle) ?? 100), 0, 100));
         long t1 = Stopwatch.GetTimestamp();
 
-        var gpu = _gpu.Read();
+        var gpu = _gpu.Read(details: Volatile.Read(ref _processDemand) > 0);
         long t2 = Stopwatch.GetTimestamp();
 
         var memory = MemoryProvider.Read();
@@ -192,7 +209,7 @@ public sealed class SensorService : IDisposable
         var s = _latest;
         var sb = new StringBuilder();
         var m = Machine;
-        sb.AppendLine($"machine: {m.CpuName} | {m.PhysicalCores} cores ({m.PerformanceCores}P+{m.EfficiencyCores}E) {m.LogicalProcessors} threads | base {m.BaseClockMHz} MHz | {m.NvmlStatus}");
+        sb.AppendLine($"machine: {m.CpuName} | {m.PhysicalCores} cores ({m.PerformanceCores}P+{m.EfficiencyCores}E) {m.LogicalProcessors} threads | base {m.BaseClockMHz} MHz | {m.GpuStatus}");
         if (s is null) return sb.AppendLine("no sample yet").ToString();
 
         sb.AppendLine($"#{s.Sequence} {s.Timestamp:HH:mm:ss} uptime={Format.Uptime(s.Uptime)} metric={CpuMetric}");
@@ -205,9 +222,9 @@ public sealed class SensorService : IDisposable
         if (s.Memory is { } mem)
             sb.AppendLine($"ram: {Format.Bytes(mem.UsedBytes)} / {Format.Bytes(mem.TotalBytes)} ({mem.UsedPercent:0.0}%) commit {Format.Bytes(mem.CommitBytes)} / {Format.Bytes(mem.CommitLimitBytes)} cache {Format.Bytes(mem.CacheBytes)}");
         if (s.Gpu is { } g)
-            sb.AppendLine($"gpu: {g.Name} util={g.UtilizationPercent:0.0}% ({g.BusiestEngine}) nvmlUtil={g.NvmlUtilizationPercent:0}% " +
+            sb.AppendLine($"gpu: {g.Name} util={g.UtilizationPercent:0.0}% ({g.BusiestEngine}) " +
                           $"vram={Format.Bytes(g.DedicatedUsedBytes ?? 0)} / {Format.Bytes(g.DedicatedTotalBytes ?? 0)} temp={g.TemperatureC:0} C " +
-                          $"power={g.PowerWatts:0.0}/{g.PowerLimitWatts:0} W fan={g.FanPercent:0}% core={g.CoreClockMHz:0} MHz mem={g.MemoryClockMHz:0} MHz engines={_gpu.LastInstanceCount}");
+                          $"power={g.PowerPercent:0.0}% fan={g.FanRpm:0} rpm core={g.CoreClockMHz:0} MHz mem={g.MemoryClockMHz:0} MHz engines={_gpu.LastInstanceCount}");
         if (s.Network is { } n)
             sb.AppendLine($"net: down {Format.Rate(n.ReceiveBytesPerSec)} up {Format.Rate(n.SendBytesPerSec)} [{n.AdapterSummary}]");
         if (s.Disk is { } d)
@@ -224,7 +241,8 @@ public sealed class SensorService : IDisposable
 
     public void Dispose()
     {
-        _stop.Set();
+        _stopping = true;
+        _signal.Set();
         if (_thread.IsAlive) _thread.Join(TimeSpan.FromSeconds(3));
         _gpu.Dispose();
         _network.Dispose();
