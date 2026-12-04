@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Windows.Automation;
 using Pulse.Taskbar.Interop;
 using Pulse.Taskbar.Layout;
@@ -28,6 +28,14 @@ public static class TaskbarProbe
     private const string WidgetsButtonId = "WidgetsButton";
 
     public static ProbeResult Probe(TaskbarInfo taskbar)
+    {
+        var result = ProbeExplorer(taskbar);
+        var foreign = ForeignWidgets(taskbar);
+        if (foreign.Count == 0 || !result.HasData) return result;
+        return result with { Obstacles = [.. result.Obstacles, .. foreign] };
+    }
+
+    private static ProbeResult ProbeExplorer(TaskbarInfo taskbar)
     {
         var sw = Stopwatch.StartNew();
         string? uiaError = null;
@@ -112,6 +120,57 @@ public static class TaskbarProbe
             if (isMain) main = main is { } m ? m.Union(r) : r;
         }
         return new ProbeResult(obstacles, main, "win32", TimeSpan.Zero, null);
+    }
+
+    /// <summary>
+    /// Widgets of other programs embedded in the taskbar, e.g. FluentFlyout's, so that ours never
+    /// cover them. Such tools often make their window as wide as the whole taskbar and clip it
+    /// with a window region, so the region's bounding box is what counts, not the window rect.
+    /// </summary>
+    internal static List<RectPx> ForeignWidgets(TaskbarInfo taskbar)
+    {
+        var result = new List<RectPx>();
+        Native.GetWindowThreadProcessId(taskbar.Hwnd, out uint explorerPid);
+        uint ownPid = (uint)Environment.ProcessId;
+        foreach (var child in Native.ChildWindows(taskbar.Hwnd))
+        {
+            if (Native.GetParent(child) != taskbar.Hwnd || !Native.IsWindowVisible(child)) continue;
+            Native.GetWindowThreadProcessId(child, out uint pid);
+            if (pid == explorerPid || pid == ownPid) continue;
+            if (!Native.TryGetRect(child, out var window) || window.IsEmpty) continue;
+
+            var rect = ForeignWidgetRect(window, Native.GetWindowRgnBox(child, out var box),
+                new RectPx(box.Left, box.Top, box.Right, box.Bottom), taskbar.Bounds);
+            if (rect is { } r) result.Add(r);
+        }
+        return result;
+    }
+
+    /// <summary>Pure part of <see cref="ForeignWidgets"/>: what a foreign window occupies.</summary>
+    internal static RectPx? ForeignWidgetRect(RectPx window, int regionType, RectPx regionBox, RectPx taskbar)
+    {
+        RectPx rect;
+        if (regionType is Native.SIMPLEREGION or Native.COMPLEXREGION)
+        {
+            // Region coordinates are relative to the window's top-left corner.
+            rect = new RectPx(window.Left + regionBox.Left, window.Top + regionBox.Top,
+                              window.Left + regionBox.Right, window.Top + regionBox.Bottom);
+        }
+        else if (regionType == Native.NULLREGION)
+        {
+            return null; // nothing visible
+        }
+        else
+        {
+            // No region: the window itself is the widget, unless it spans (nearly) the whole
+            // taskbar, in which case we cannot tell where its content is and ignore it.
+            bool horizontal = taskbar.Width >= taskbar.Height;
+            int length = horizontal ? window.Width : window.Height;
+            int full = horizontal ? taskbar.Width : taskbar.Height;
+            if (length >= full * 9 / 10) return null;
+            rect = window;
+        }
+        return rect.IsEmpty || !rect.Intersects(taskbar) ? null : rect;
     }
 
     private static RectPx? AddRect(List<RectPx> list, System.Windows.Rect rect, RectPx taskbar)

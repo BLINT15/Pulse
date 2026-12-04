@@ -6,15 +6,19 @@
   .\scripts\pulsectl.ps1 freeze-taskbar 8
   .\scripts\pulsectl.ps1 sensors
   .\scripts\pulsectl.ps1 flyout 0
+  .\scripts\pulsectl.ps1 media
+  .\scripts\pulsectl.ps1 media-flyout 1
+  .\scripts\pulsectl.ps1 viz
+  .\scripts\pulsectl.ps1 osd caps 1
 .NOTES
   Keep this file ASCII-only: Windows PowerShell 5.1 reads BOM-less UTF-8 as ANSI.
 #>
 param(
     [Parameter(Mandatory = $true, Position = 0)][string]$Command,
-    [Parameter(Position = 1)][string]$Argument
+    [Parameter(Position = 1, ValueFromRemainingArguments = $true)][string[]]$Arguments
 )
 
-$line = if ($Argument) { "$Command $Argument" } else { $Command }
+$line = (@($Command) + @($Arguments | Where-Object { $_ })) -join ' '
 $pipe = New-Object System.IO.Pipes.NamedPipeClientStream('.', 'Pulse.Control', [System.IO.Pipes.PipeDirection]::InOut)
 try {
     $pipe.Connect(3000)

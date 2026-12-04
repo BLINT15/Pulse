@@ -17,9 +17,19 @@ public class FlyoutPlacementTests
     }
 
     [Fact]
+    public void Widget_in_the_left_half_gets_left_edges_aligned()
+    {
+        var anchor = new RectPx(420, 1396, 760, 1436); // media widget left of the icons
+
+        var r = FlyoutPlacement.Compute(anchor, TaskbarEdge.Bottom, Work, 360, 500, 12);
+
+        Assert.Equal(new RectPx(420, 880, 780, 1380), r);
+    }
+
+    [Fact]
     public void Flyout_is_clamped_inside_the_work_area()
     {
-        var anchor = new RectPx(100, 1396, 200, 1436); // too far left for a right-aligned 400 px flyout
+        var anchor = new RectPx(4, 1396, 104, 1436); // closer to the screen edge than the gap
 
         var r = FlyoutPlacement.Compute(anchor, TaskbarEdge.Bottom, Work, 400, 640, 12);
 

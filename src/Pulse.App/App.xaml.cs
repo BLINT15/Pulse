@@ -5,10 +5,16 @@ using System.Windows.Media;
 using Pulse.App.Services;
 using Pulse.App.Widgets;
 using Pulse.Core;
+using Pulse.Core.Input;
+using Pulse.Media;
+using Pulse.Media.Audio;
 using Pulse.Sensors;
 using Pulse.Taskbar;
 using Pulse.Taskbar.Hosting;
+using Pulse.Taskbar.Layout;
 using Pulse.Widgets.Flyouts;
+using Pulse.Widgets.Media;
+using Pulse.Widgets.Osd;
 using Pulse.Widgets.Taskbar;
 
 namespace Pulse.App;
@@ -25,7 +31,12 @@ public partial class App : Application
     private TaskbarManager? _manager;
     private SystemEventsWindow? _systemEvents;
     private ControlServer? _control;
-    private SystemFlyoutController? _flyout;
+    private MediaService? _media;
+    private AudioVisualizer? _visualizer;
+    private FlyoutController<SystemFlyout>? _systemFlyouts;
+    private FlyoutController<MediaFlyout>? _mediaFlyouts;
+    private LockKeyWatcher? _lockKeys;
+    private LockKeysOsd? _osd;
     private ControlWindow? _devWindow;
     private Timer? _perfTimer;
 
@@ -66,24 +77,37 @@ public partial class App : Application
         // driver's user-mode DLLs (100+ MB on NVIDIA) out of the process. --hw-render restores it.
         if (!HasFlag("--hw-render")) RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
 
-        _sensors = new SensorService();
-        var flyout = _flyout = new SystemFlyoutController(_sensors, ShowDeveloperWindow, () => Shutdown());
+        var sensors = _sensors = new SensorService();
+        var media = _media = new MediaService();
+        _visualizer = new AudioVisualizer(media);
+        var systemFlyouts = _systemFlyouts = new FlyoutController<SystemFlyout>(
+            () => new SystemFlyout(sensors, ShowDeveloperWindow, () => Shutdown()));
+        var mediaFlyouts = _mediaFlyouts = new FlyoutController<MediaFlyout>(() => new MediaFlyout(media));
 
         var modules = new List<ModuleDefinition>
         {
-            // Clicks arrive on the taskbar UI thread; the flyout lives on the main UI thread.
-            SystemWidget.Definition(_sensors, activation => Dispatcher.BeginInvoke(() => flyout.Toggle(activation))),
+            // Clicks arrive on the taskbar UI thread; the flyouts live on the main UI thread.
+            SystemWidget.Definition(sensors, activation => Dispatcher.BeginInvoke(() => systemFlyouts.Toggle(activation))),
+            MediaWidget.Definition(media, _visualizer, activation => Dispatcher.BeginInvoke(() => mediaFlyouts.Toggle(activation))),
         };
         if (HasFlag("--spike")) modules.Add(SpikeWidget.Definition);
 
         _manager = new TaskbarManager(modules);
         _systemEvents = new SystemEventsWindow(_manager);
-        _control = new ControlServer(_manager, _sensors, ShowFlyoutOnTaskbar, flyout.Hide);
+        // Caps / Num / Scroll Lock and Insert indicator (FluentFlyout's "lock keys").
+        var osd = _osd = new LockKeysOsd();
+        _lockKeys = new LockKeyWatcher();
+        _lockKeys.Toggled += (key, on) => Log.Debug("Lock keys: " + osd.Show(key, on));
+
+        _control = new ControlServer(_manager, sensors, media, _visualizer, _lockKeys, ShowFlyoutOnTaskbar, HideFlyouts, ShowLockKey);
         _control.Start();
 
         if (HasFlag("--dev")) ShowDeveloperWindow();
 
         _sensors.Start();
+        // The session manager is requested off the UI thread: its events come on the thread pool anyway.
+        _ = Task.Run(media.StartAsync);
+        _visualizer.Start();
         _manager.Start();
 
         _perfTimer = new Timer(_ => Log.Info("Perf: " + PerfInfo.Describe()), null, PerfLogInterval, PerfLogInterval);
@@ -103,16 +127,37 @@ public partial class App : Application
         _devWindow.Show();
     }
 
-    /// <summary>Control pipe: open the flyout as if the system widget on taskbar #index was clicked.</summary>
-    private string ShowFlyoutOnTaskbar(int index)
+    /// <summary>Control pipe: open a flyout as if widget <paramref name="id"/> on taskbar #index was clicked.</summary>
+    private string ShowFlyoutOnTaskbar(string id, int index)
     {
-        if (_manager is null || _flyout is null) return "not running";
+        if (_manager is null || _systemFlyouts is null || _mediaFlyouts is null) return "not running";
         var status = _manager.Status.FirstOrDefault(s => s.Index == index);
-        var placement = status?.Layout?.Placements.FirstOrDefault(p => p.Id == SystemWidget.Request.Id);
+        var placement = status?.Layout?.Placements.FirstOrDefault(p => p.Id == id);
         if (status is null || placement is null || placement.Rect.Width <= 0)
-            return $"no visible system widget on taskbar #{index}";
-        _flyout.ShowAt(placement.Rect, status.Info.Edge);
-        return $"flyout opened next to {placement.Rect} on {status.Info.MonitorName}";
+            return $"no visible {id} widget on taskbar #{index}";
+        Action<RectPx, TaskbarEdge> show = id == MediaWidget.Request.Id ? _mediaFlyouts.ShowAt : _systemFlyouts.ShowAt;
+        show(placement.Rect, status.Info.Edge);
+        return $"{id} flyout opened next to {placement.Rect} on {status.Info.MonitorName}";
+    }
+
+    /// <summary>Control pipe: show the indicator for a key with its current state (no key press needed),
+    /// optionally on the monitor of taskbar #index instead of the foreground window's.</summary>
+    private string ShowLockKey(LockKey key, int? taskbar)
+    {
+        if (_osd is null || _manager is null) return "not running";
+        RectPx? monitor = null;
+        if (taskbar is { } index)
+        {
+            if (_manager.Status.FirstOrDefault(s => s.Index == index) is not { } status) return $"no taskbar #{index}";
+            monitor = status.Info.MonitorBounds;
+        }
+        return _osd.Show(key, LockKeys.IsOn(key), monitor);
+    }
+
+    private void HideFlyouts()
+    {
+        _systemFlyouts?.Hide();
+        _mediaFlyouts?.Hide();
     }
 
     protected override void OnExit(ExitEventArgs e)
@@ -122,6 +167,10 @@ public partial class App : Application
         _control?.Dispose();
         _systemEvents?.Dispose();
         _manager?.Dispose();
+        _lockKeys?.Dispose();
+        _osd?.Hide();
+        _visualizer?.Dispose();
+        _media?.Dispose();
         _sensors?.Dispose();
         if (_perfTimer is not null) Log.Info("Perf at exit: " + PerfInfo.Describe());
         Log.Shutdown(TimeSpan.FromSeconds(2));

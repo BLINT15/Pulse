@@ -1,4 +1,4 @@
-namespace Pulse.Taskbar.Layout;
+﻿namespace Pulse.Taskbar.Layout;
 
 /// <summary>Where to open a flyout for a widget, in physical pixels. Pure, so it is unit tested.</summary>
 public static class FlyoutPlacement
@@ -14,11 +14,16 @@ public static class FlyoutPlacement
         width = Math.Min(width, workArea.Width - 2 * gap);
         height = Math.Min(height, workArea.Height - 2 * gap);
 
+        // On a horizontal taskbar the flyout grows away from the nearer screen edge: widgets in
+        // the left half get left edges aligned, widgets in the right half right edges aligned.
+        bool leftHalf = anchor.Left + anchor.Width / 2 < workArea.Left + workArea.Width / 2;
+        int alignedX = leftHalf ? anchor.Left : anchor.Right - width;
+
         int x, y;
         switch (edge)
         {
             case TaskbarEdge.Top:
-                x = anchor.Right - width;
+                x = alignedX;
                 y = workArea.Top + gap;
                 break;
             case TaskbarEdge.Left:
@@ -29,8 +34,8 @@ public static class FlyoutPlacement
                 x = workArea.Right - gap - width;
                 y = anchor.Bottom - height;
                 break;
-            default: // Bottom: right edges aligned, just above the taskbar
-                x = anchor.Right - width;
+            default: // Bottom: just above the taskbar
+                x = alignedX;
                 y = workArea.Bottom - gap - height;
                 break;
         }

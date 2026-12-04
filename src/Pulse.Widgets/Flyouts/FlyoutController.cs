@@ -1,31 +1,23 @@
-using Pulse.Sensors;
 using Pulse.Taskbar.Layout;
 using Pulse.Widgets.Taskbar;
 
 namespace Pulse.Widgets.Flyouts;
 
 /// <summary>
-/// Opens and closes the system flyout (main UI thread). A new window is created for every
+/// Opens and closes one kind of flyout (main UI thread). A new window is created for every
 /// opening and closed when dismissed: a hidden window would keep its software back buffer
-/// (5+ MB at 200%) and text caches alive. Creating one takes a few tens of milliseconds.
+/// (5+ MB at 200%) and text caches alive. Creating one takes 10-30 ms.
 /// </summary>
-public sealed class SystemFlyoutController
+public sealed class FlyoutController<T> where T : FlyoutWindow
 {
     private const long ReopenGuardMs = 300;
 
-    private readonly SensorService _sensors;
-    private readonly Action _openDeveloperWindow;
-    private readonly Action _exit;
-    private SystemFlyout? _current;
+    private readonly Func<T> _create;
+    private T? _current;
     private long _closedAt;
     private RectPx _closedAnchor;
 
-    public SystemFlyoutController(SensorService sensors, Action openDeveloperWindow, Action exit)
-    {
-        _sensors = sensors;
-        _openDeveloperWindow = openDeveloperWindow;
-        _exit = exit;
-    }
+    public FlyoutController(Func<T> create) => _create = create;
 
     public bool IsOpen => _current is not null;
 
@@ -45,7 +37,7 @@ public sealed class SystemFlyoutController
     public void ShowAt(RectPx anchor, TaskbarEdge edge)
     {
         _current?.HideFlyout();
-        var flyout = new SystemFlyout(_sensors, _openDeveloperWindow, _exit);
+        var flyout = _create();
         flyout.Closed += (_, _) =>
         {
             if (ReferenceEquals(_current, flyout)) _current = null;

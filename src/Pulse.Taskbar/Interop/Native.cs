@@ -1,4 +1,4 @@
-using System.Runtime.InteropServices;
+﻿using System.Runtime.InteropServices;
 
 namespace Pulse.Taskbar.Interop;
 
@@ -127,6 +127,13 @@ internal static unsafe partial class Native
 
     [LibraryImport("user32.dll", EntryPoint = "SendMessageTimeoutW")]
     public static partial nint SendMessageTimeout(nint hWnd, uint msg, nint wParam, nint lParam, uint fuFlags, uint uTimeout, out nint lpdwResult);
+
+    public const int NULLREGION = 1;
+    public const int SIMPLEREGION = 2;
+    public const int COMPLEXREGION = 3;
+
+    [LibraryImport("user32.dll")]
+    public static partial int GetWindowRgnBox(nint hWnd, out RECT lprc);
 
     // ---- helpers -------------------------------------------------------------------------
 
