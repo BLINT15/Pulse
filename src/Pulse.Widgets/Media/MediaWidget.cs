@@ -14,9 +14,10 @@ using Pulse.Core.Settings;
 namespace Pulse.Widgets.Media;
 
 /// <summary>Settings of the media widget.</summary>
-/// <param name="Visualizer">Show the spectrum bars while something plays.</param>
+/// <param name="Visualizer">Show the spectrum bars (moving while something plays, resting while paused).</param>
 /// <param name="CoverAccent">Color the bars from the cover art (otherwise the Windows accent color).</param>
-public sealed record MediaWidgetOptions(bool Visualizer = true, bool CoverAccent = true);
+/// <param name="Buttons">Previous / play-pause / next on the widget (off: narrower; the panel keeps them).</param>
+public sealed record MediaWidgetOptions(bool Visualizer = true, bool CoverAccent = true, bool Buttons = true);
 
 /// <summary>
 /// Now playing on the taskbar: cover, title / artist, previous / play-pause / next and the
@@ -25,13 +26,21 @@ public sealed record MediaWidgetOptions(bool Visualizer = true, bool CoverAccent
 /// </summary>
 public sealed class MediaWidget : IWidgetView, IDisposable
 {
-    public static readonly ModuleRequest Request = new(
+    public static readonly ModuleRequest Request = RequestFor(buttons: true);
+
+    /// <summary>Without the transport buttons the widget asks for less room.</summary>
+    public static ModuleRequest RequestFor(bool buttons) => new(
         Id: WidgetIds.Media,
         Priority: 30,
         PreferredZone: ZoneKind.BeforeIcons,
-        FullDip: MediaLayout.FullWidth,
-        CompactDip: MediaLayout.CompactWidth,
+        FullDip: MediaLayout.Width(SizeLevel.Full, buttons),
+        CompactDip: MediaLayout.Width(SizeLevel.Compact, buttons),
         IconDip: MediaLayout.IconWidth);
+
+    /// <summary>The resting bars (nothing plays) are dimmer than the moving ones.</summary>
+    private const double RestingOpacity = 0.6;
+
+    private static readonly float[] Silence = new float[AudioBars.BarCount];
 
     private readonly WidgetContext _context;
     private readonly MediaService _media;
@@ -50,6 +59,7 @@ public sealed class MediaWidget : IWidgetView, IDisposable
     private float[]? _pendingFrame;
     private int _frameScheduled;
     private Color? _accentFor;
+    private bool _resting;
 
     private MediaWidget(WidgetContext context, MediaService media, AudioVisualizer visualizer, Action<WidgetActivation> onActivate, MediaWidgetOptions options)
     {
@@ -60,7 +70,7 @@ public sealed class MediaWidget : IWidgetView, IDisposable
         _options = options;
         _dispatcher = Dispatcher.CurrentDispatcher;
 
-        _strip = new MediaStrip { Palette = Palette.ForTaskbar(), ShowVisualizer = options.Visualizer };
+        _strip = new MediaStrip { Palette = Palette.ForTaskbar(), ShowVisualizer = options.Visualizer, ShowButtons = options.Buttons };
         _bars = new AudioBars
         {
             HorizontalAlignment = HorizontalAlignment.Left,
@@ -107,8 +117,11 @@ public sealed class MediaWidget : IWidgetView, IDisposable
     }
 
     public static ModuleDefinition Definition(MediaService media, AudioVisualizer visualizer, Action<WidgetActivation> onActivate,
-        MediaWidgetOptions? options = null) =>
-        new(Request, ctx => new MediaWidget(ctx, media, visualizer, onActivate, options ?? new()));
+        MediaWidgetOptions? options = null)
+    {
+        options ??= new();
+        return new(RequestFor(options.Buttons), ctx => new MediaWidget(ctx, media, visualizer, onActivate, options));
+    }
 
     public FrameworkElement Element => _root;
 
@@ -165,7 +178,8 @@ public sealed class MediaWidget : IWidgetView, IDisposable
             _dispatcher.BeginInvoke(() =>
             {
                 Interlocked.Exchange(ref _frameScheduled, 0);
-                if (Volatile.Read(ref _pendingFrame) is { } f) _bars.SetLevels(f);
+                // A frame that was on its way when the music paused must not lift the resting bars.
+                if (_frameDemand is not null && Volatile.Read(ref _pendingFrame) is { } f) _bars.SetLevels(f);
             }, DispatcherPriority.Render);
     }
 
@@ -201,23 +215,44 @@ public sealed class MediaWidget : IWidgetView, IDisposable
 
     private void PositionBars()
     {
-        var viz = _strip.CurrentLayout.Visualizer; // empty unless Full and playing
+        // Full and compact, playing or paused (empty only at icon size or with the visualizer off).
+        var viz = _strip.Media is null ? Rect.Empty : _strip.CurrentLayout.Visualizer;
         _bars.Visibility = viz.IsEmpty ? Visibility.Hidden : Visibility.Visible;
         if (viz.IsEmpty) return;
+        int count = _strip.Level == SizeLevel.Full ? AudioBars.BarCount : AudioBars.CompactBarCount;
+        if (_bars.Count != count)
+        {
+            _bars.Count = count;
+            _bars.InvalidateVisual();
+        }
         _bars.Margin = new Thickness(viz.Left, viz.Top, 0, 0);
         _bars.Width = viz.Width;
         _bars.Height = viz.Height;
     }
 
-    /// <summary>Visualizer frames are only needed while the bars can be seen.</summary>
+    /// <summary>
+    /// Visualizer frames are only needed while something plays and the bars can be seen; the rest
+    /// of the time the bars rest (dimmer, as dots) and the visualizer is not asked for frames.
+    /// </summary>
     private void UpdateFrameDemand()
     {
-        bool want = _options.Visualizer && _state?.Level == SizeLevel.Full && _strip.Media is not null;
-        if (want && _frameDemand is null) _frameDemand = _visualizer.RequestFrames();
+        bool want = _options.Visualizer && _state?.Level is SizeLevel.Full or SizeLevel.Compact && _strip.Media?.IsPlaying == true;
+        if (want && _frameDemand is null)
+        {
+            _frameDemand = _visualizer.RequestFrames();
+            _bars.Opacity = 1;
+            _resting = false;
+        }
         else if (!want && _frameDemand is not null)
         {
             _frameDemand.Dispose();
             _frameDemand = null;
+        }
+        if (!want && !_resting)
+        {
+            _bars.SetLevels(Silence);
+            _bars.Opacity = RestingOpacity;
+            _resting = true;
         }
     }
 

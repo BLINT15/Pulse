@@ -208,6 +208,97 @@ public sealed class SettingsTests : IDisposable
         Assert.False(s.Monitors.ContainsKey("DISPLAY1")); // only the defaults: not stored
         Assert.Equal(["audio", "media"], s.Monitor("display2").HiddenWidgets);
     }
+
+    [Fact]
+    public void The_default_order_is_the_layout_of_the_earlier_versions()
+    {
+        var s = PulseSettings.Default with { ClipboardWidget = PulseSettings.Default.ClipboardWidget with { Enabled = true } };
+
+        Assert.Equal([WidgetIds.Media, WidgetIds.Pomodoro], s.WidgetsOn(WidgetSide.Left));
+        Assert.Equal([WidgetIds.Tools], s.WidgetsOn(WidgetSide.BesideStart));
+        Assert.Equal([WidgetIds.Audio, WidgetIds.System, WidgetIds.Clipboard], s.WidgetsOn(WidgetSide.Right));
+        Assert.True(s.WidgetSeparators);
+        Assert.Equal(IconStyle.Default, s.IconStyle);
+        Assert.True(s.MediaButtons);
+    }
+
+    [Fact]
+    public void A_widget_moves_one_place_within_its_side()
+    {
+        var s = PulseSettings.Default;
+
+        var moved = s.MoveWidget(WidgetIds.Pomodoro, -1);
+
+        Assert.Equal([WidgetIds.Pomodoro, WidgetIds.Media], moved.WidgetsOn(WidgetSide.Left));
+        Assert.Equal([WidgetIds.Audio, WidgetIds.System], moved.WidgetsOn(WidgetSide.Right)); // the other sides stay
+        Assert.Same(moved, moved.MoveWidget(WidgetIds.Pomodoro, -1)); // already first
+        Assert.Same(moved, moved.MoveWidget(WidgetIds.Media, +1));    // already last
+        Assert.True(moved.AffectsTaskbar(s));
+        Assert.Equal([WidgetIds.Media, WidgetIds.Pomodoro], moved.MoveWidget(WidgetIds.Media, -1).WidgetsOn(WidgetSide.Left));
+    }
+
+    [Fact]
+    public void Moving_skips_widgets_that_are_off_or_on_another_side()
+    {
+        // The toolbar joins the left side; the Pomodoro between them in the order is off.
+        var s = PulseSettings.Default with
+        {
+            PomodoroWidget = PulseSettings.Default.PomodoroWidget with { Enabled = false },
+            ToolsWidget = PulseSettings.Default.ToolsWidget with { Side = WidgetSide.Left },
+        };
+        Assert.Equal([WidgetIds.Media, WidgetIds.Tools], s.WidgetsOn(WidgetSide.Left));
+
+        var moved = s.MoveWidget(WidgetIds.Tools, -1);
+
+        Assert.Equal([WidgetIds.Tools, WidgetIds.Media], moved.WidgetsOn(WidgetSide.Left));
+        Assert.Equal([WidgetIds.Audio, WidgetIds.System], moved.WidgetsOn(WidgetSide.Right));
+    }
+
+    [Fact]
+    public void A_hand_edited_order_is_repaired()
+    {
+        var s = SettingsStore.Deserialize("""{ "widgetOrder": ["SYSTEM", "clock", "media", "system"] }""");
+        Assert.Equal([WidgetIds.System, WidgetIds.Media, WidgetIds.Pomodoro, WidgetIds.Tools, WidgetIds.Audio, WidgetIds.Clipboard],
+            s.WidgetOrder);
+
+        Assert.Equal(WidgetIds.DefaultOrder, SettingsStore.Deserialize("""{ "widgetOrder": null }""").WidgetOrder);
+        // An older file has no order: the default one.
+        Assert.Equal(WidgetIds.DefaultOrder, SettingsStore.Deserialize("""{ "sensorIntervalSeconds": 2 }""").WidgetOrder);
+    }
+
+    [Fact]
+    public void Order_separators_button_style_and_media_buttons_are_saved()
+    {
+        var store = new SettingsStore(FilePath);
+        store.Update(s => s.MoveWidget(WidgetIds.System, -1) with
+        {
+            WidgetSeparators = false,
+            IconStyle = IconStyle.Circle,
+            MediaButtons = false,
+        });
+
+        string json = File.ReadAllText(FilePath);
+        Assert.Contains("\"iconStyle\": \"circle\"", json);
+        Assert.Contains("\"widgetSeparators\": false", json);
+        Assert.Contains("\"mediaButtons\": false", json);
+
+        var reloaded = new SettingsStore(FilePath).Current;
+        Assert.Equal([WidgetIds.System, WidgetIds.Audio], reloaded.WidgetsOn(WidgetSide.Right));
+        Assert.False(reloaded.WidgetSeparators);
+        Assert.Equal(IconStyle.Circle, reloaded.IconStyle);
+        Assert.False(reloaded.MediaButtons);
+    }
+
+    [Fact]
+    public void The_new_looks_rebuild_the_taskbar()
+    {
+        var a = PulseSettings.Default;
+
+        Assert.True(a.AffectsTaskbar(a with { WidgetSeparators = false }));
+        Assert.True(a.AffectsTaskbar(a with { IconStyle = IconStyle.Accent }));
+        Assert.True(a.AffectsTaskbar(a with { MediaButtons = false }));
+        Assert.False(a.AffectsTaskbar(a with { WidgetOrder = [.. WidgetIds.DefaultOrder] })); // same order, new array
+    }
 }
 
 public class HotkeyTests

@@ -57,6 +57,14 @@ public sealed record ModuleRequest(
     /// </summary>
     public bool NextToIcons { get; init; }
 
+    /// <summary>
+    /// Position along the taskbar among the modules of the same group (lower: further left on a
+    /// horizontal taskbar, further up on a vertical one). Ties, such as all zero, fall back to the
+    /// priority: the higher one sits at the group's own end (the taskbar edge, or the icons).
+    /// <see cref="Priority"/> alone still decides who shrinks first.
+    /// </summary>
+    public int Order { get; init; }
+
     public double LengthDip(SizeLevel level) => level switch
     {
         SizeLevel.Full => FullDip,
@@ -66,15 +74,25 @@ public sealed record ModuleRequest(
     };
 }
 
+/// <param name="SeparatorGapDip">
+/// Separators between neighbouring modules: the gap between them (instead of
+/// <paramref name="ModuleGapDip"/>), with the line in its middle. 0: no separators.
+/// </param>
 public sealed record LayoutOptions(
     double EdgeGapDip = 8,
     double ModuleGapDip = 6,
     double CrossPaddingDip = 4,
     double MinZoneDip = 24,
     double MergeToleranceDip = 4,
-    double GrowHysteresisDip = 16)
+    double GrowHysteresisDip = 16,
+    double SeparatorGapDip = 0)
 {
     public static LayoutOptions Default { get; } = new();
+
+    /// <summary>The gap that holds a separator line.</summary>
+    public const double DefaultSeparatorGapDip = 13;
+
+    public static LayoutOptions WithSeparators { get; } = new() { SeparatorGapDip = DefaultSeparatorGapDip };
 }
 
 /// <summary>Everything the layout engine needs to know about one taskbar.</summary>
@@ -96,7 +114,17 @@ public sealed record Zone(ZoneKind Kind, int Start, int End)
     public int Length => End - Start;
 }
 
-public sealed record ModulePlacement(string Id, ZoneKind Zone, SizeLevel Level, RectPx Rect);
+public sealed record ModulePlacement(string Id, ZoneKind Zone, SizeLevel Level, RectPx Rect)
+{
+    /// <summary>
+    /// The gap to the previous module of the same group, when it holds a separator line (the line
+    /// goes in its middle); empty otherwise. Same cross extent as <see cref="Rect"/>.
+    /// </summary>
+    public RectPx Separator { get; init; }
+
+    /// <summary>The widget's window: the module and its separator gap.</summary>
+    public RectPx Window => Separator.IsEmpty ? Rect : Rect.Union(Separator);
+}
 
 public sealed class TaskbarLayoutResult
 {

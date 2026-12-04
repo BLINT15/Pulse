@@ -42,6 +42,10 @@ internal sealed class SystemStrip : FrameworkElement
     /// <summary>While a game runs: its frame rate takes the network's place.</summary>
     public FrameRateReading? Frames { get; set; }
 
+    /// <summary>Icon size with the shared button style: the shape shows hover and press.</summary>
+    public bool Hovered { get; set; }
+    public bool Pressed { get; set; }
+
     protected override void OnRender(DrawingContext dc)
     {
         double h = ActualHeight;
@@ -50,7 +54,15 @@ internal sealed class SystemStrip : FrameworkElement
 
         if (Level == SizeLevel.Icon)
         {
-            DrawIconBars(dc, h);
+            if (IconChrome.Own)
+            {
+                DrawIconBars(dc, new Rect(Padding, 6, ActualWidth - 2 * Padding, h - 12), 6, 3);
+            }
+            else
+            {
+                IconChrome.Draw(dc, RenderSize, Palette, Hovered, Pressed);
+                DrawIconBars(dc, Rect.Inflate(IconChrome.Shape(RenderSize), -7, -7), 4, 2);
+            }
             return;
         }
 
@@ -114,19 +126,21 @@ internal sealed class SystemStrip : FrameworkElement
         dc.DrawText(ms, new Point(x, top + fps.Height - 3));
     }
 
-    private void DrawIconBars(DrawingContext dc, double h)
+    /// <summary>Icon size: CPU, GPU and RAM as three small upright bars, centered in the area.</summary>
+    private void DrawIconBars(DrawingContext dc, Rect area, double barWidth, double gap)
     {
-        const double barWidth = 6, gap = 3;
-        double maxHeight = h - 12;
-        double x = Padding;
+        if (area.Width <= 0 || area.Height <= 0) return;
+        double maxHeight = area.Height;
+        double radius = Math.Min(2, barWidth / 2);
+        double x = area.Left + Math.Max(0, (area.Width - (3 * barWidth + 2 * gap)) / 2);
         foreach (var value in new[] { Cpu, Gpu, Ram })
         {
-            var track = new Rect(x, 6, barWidth, maxHeight);
-            dc.DrawRoundedRectangle(Palette.Track, null, track, 2, 2);
+            var track = new Rect(x, area.Top, barWidth, maxHeight);
+            dc.DrawRoundedRectangle(Palette.Track, null, track, radius, radius);
             if (value is { } v && v > 0)
             {
                 double fillHeight = Math.Max(2, maxHeight * Math.Clamp(v / 100, 0, 1));
-                dc.DrawRoundedRectangle(Palette.ForLoad(v), null, new Rect(x, 6 + maxHeight - fillHeight, barWidth, fillHeight), 2, 2);
+                dc.DrawRoundedRectangle(Palette.ForLoad(v), null, new Rect(x, area.Top + maxHeight - fillHeight, barWidth, fillHeight), radius, radius);
             }
             x += barWidth + gap;
         }

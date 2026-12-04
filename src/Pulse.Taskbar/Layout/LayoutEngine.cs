@@ -26,7 +26,8 @@ public static class LayoutEngine
 
         int Px(double dip) => (int)Math.Round(dip * input.Scale);
         int edgeGap = Px(options.EdgeGapDip);
-        int moduleGap = Px(options.ModuleGapDip);
+        bool separators = options.SeparatorGapDip > 0;
+        int moduleGap = Px(separators ? options.SeparatorGapDip : options.ModuleGapDip);
         int crossPad = Px(options.CrossPaddingDip);
 
         var placements = new List<ModulePlacement>(modules.Count);
@@ -84,10 +85,16 @@ public static class LayoutEngine
             // Lay out: BeforeIcons grows from the zone start, AfterIcons grows from the zone end (next to the tray).
             // Modules that sit next to the icons grow from the other end, away from the icons. The sizes
             // above already fit everyone into the zone, so the two groups cannot overlap.
+            // Within a group the modules follow Order along the axis, so a group that grows towards lower
+            // coordinates starts with its highest Order; ties put the higher priority at the group's own end.
             bool before = kind == ZoneKind.BeforeIcons;
-            int outer = before ? zone.Start + edgeGap : zone.End - edgeGap;
-            int inner = before ? zone.End - edgeGap : zone.Start + edgeGap;
-            foreach (var m in ordered)
+            var outer = new Cursor(before ? zone.Start + edgeGap : zone.End - edgeGap);
+            var inner = new Cursor(before ? zone.End - edgeGap : zone.Start + edgeGap);
+            var sequence = ordered
+                .OrderBy(m => before != m.NextToIcons ? (long)m.Order : -(long)m.Order)
+                .ThenByDescending(m => m.Priority)
+                .ThenBy(m => m.Id, StringComparer.Ordinal);
+            foreach (var m in sequence)
             {
                 var level = levels[m.Id];
                 if (level == SizeLevel.Hidden)
@@ -97,22 +104,27 @@ public static class LayoutEngine
                 }
 
                 int len = Px(m.LengthDip(level));
-                ref int cursor = ref m.NextToIcons ? ref inner : ref outer;
+                var group = m.NextToIcons ? inner : outer;
+                int gap = group.Placed ? moduleGap : 0;
                 int start, end;
+                RectPx separator = default;
                 if (before != m.NextToIcons) // towards higher coordinates
                 {
-                    start = cursor;
-                    end = cursor + len;
-                    cursor = end + moduleGap;
+                    start = group.Position + gap;
+                    end = start + len;
+                    if (separators && group.Placed) separator = axis.ToRect(group.Position, start, crossPad);
+                    group.Position = end;
                 }
                 else
                 {
-                    end = cursor;
-                    start = cursor - len;
-                    cursor = start - moduleGap;
+                    end = group.Position - gap;
+                    start = end - len;
+                    if (separators && group.Placed) separator = axis.ToRect(end, group.Position, crossPad);
+                    group.Position = start;
                 }
+                group.Placed = true;
 
-                placements.Add(new ModulePlacement(m.Id, kind, level, axis.ToRect(start, end, crossPad)));
+                placements.Add(new ModulePlacement(m.Id, kind, level, axis.ToRect(start, end, crossPad)) { Separator = separator });
             }
         }
 
@@ -210,5 +222,12 @@ public static class LayoutEngine
         public RectPx ToRect(int start, int end, int crossPad) => Horizontal
             ? new RectPx(start, CrossStart + crossPad, end, CrossEnd - crossPad)
             : new RectPx(CrossStart + crossPad, start, CrossEnd - crossPad, end);
+    }
+
+    /// <summary>Where the next module of a group goes: the far edge of the last one placed (or the group's start).</summary>
+    private sealed class Cursor(int position)
+    {
+        public int Position { get; set; } = position;
+        public bool Placed { get; set; }
     }
 }

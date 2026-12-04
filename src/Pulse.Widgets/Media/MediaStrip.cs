@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Windows;
 using System.Windows.Media;
+using Pulse.Core.Settings;
 using Pulse.Media;
 using Pulse.Taskbar.Layout;
 using Pulse.Widgets.Theme;
@@ -19,10 +20,24 @@ internal readonly record struct MediaLayout(Rect Cover, Rect Text, Rect Visualiz
 
     private const double Pad = 6;
     private const double Button = 28;
-    public const double VisualizerWidth = AudioBars.BarCount * 3 - 1;
+    public const double VisualizerWidth = AudioBars.BarCount * AudioBars.Pitch - 1;
+    public const double CompactVisualizerWidth = AudioBars.CompactBarCount * AudioBars.Pitch - 1;
 
-    /// <param name="playing">The visualizer only takes room while something plays; otherwise the text gets it.</param>
-    public static MediaLayout Compute(SizeLevel level, double width, double height, bool playing)
+    /// <summary>The widget's width at a level; without the transport buttons it is narrower by their width.</summary>
+    public static double Width(SizeLevel level, bool buttons) => level switch
+    {
+        SizeLevel.Full => buttons ? FullWidth : FullWidth - 3 * Button,
+        SizeLevel.Compact => buttons ? CompactWidth : CompactWidth - Button,
+        SizeLevel.Icon => IconWidth,
+        _ => 0,
+    };
+
+    /// <param name="bars">
+    /// The visualizer keeps its room whether something plays or not (paused, the bars rest), so
+    /// the title does not jump. Compact: half as many bars.
+    /// </param>
+    /// <param name="buttons">Previous / play-pause / next (Full) or play-pause (Compact) at the right end.</param>
+    public static MediaLayout Compute(SizeLevel level, double width, double height, bool bars, bool buttons)
     {
         double cover = Math.Max(16, height - 8);
         double top = (height - cover) / 2;
@@ -31,29 +46,35 @@ internal readonly record struct MediaLayout(Rect Cover, Rect Text, Rect Visualiz
             return new MediaLayout(coverRect, Rect.Empty, Rect.Empty, Rect.Empty, Rect.Empty, Rect.Empty);
 
         double right = width - 4;
-        Rect next = Rect.Empty, previous = Rect.Empty, viz = Rect.Empty;
-        if (level == SizeLevel.Full)
+        Rect next = Rect.Empty, play = Rect.Empty, previous = Rect.Empty, viz = Rect.Empty;
+        double edge; // where the bars (or the text) end on the right
+        if (buttons && level == SizeLevel.Full)
         {
             next = new Rect(right - Button, 0, Button, height);
-            var play = new Rect(next.Left - Button, 0, Button, height);
+            play = new Rect(next.Left - Button, 0, Button, height);
             previous = new Rect(play.Left - Button, 0, Button, height);
-            double textRight = previous.Left - 4;
-            if (playing)
-            {
-                viz = new Rect(previous.Left - 6 - VisualizerWidth, height * 0.2, VisualizerWidth, height * 0.6);
-                textRight = viz.Left - 8;
-            }
-            double textLeft = coverRect.Right + 8;
-            var text = new Rect(textLeft, 0, Math.Max(0, textRight - textLeft), height);
-            return new MediaLayout(coverRect, text, viz, previous, play, next);
+            edge = previous.Left - 6;
+        }
+        else if (buttons)
+        {
+            play = new Rect(right - Button, 0, Button, height);
+            edge = play.Left - 6;
         }
         else
         {
-            var play = new Rect(right - Button, 0, Button, height);
-            double textLeft = coverRect.Right + 8;
-            var text = new Rect(textLeft, 0, Math.Max(0, play.Left - 4 - textLeft), height);
-            return new MediaLayout(coverRect, text, viz, previous, play, next);
+            edge = width - 8;
         }
+
+        double textRight = buttons ? edge + 2 : edge;
+        if (bars)
+        {
+            double barsWidth = level == SizeLevel.Full ? VisualizerWidth : CompactVisualizerWidth;
+            viz = new Rect(edge - barsWidth, height * 0.2, barsWidth, height * 0.6);
+            textRight = viz.Left - 8;
+        }
+        double textLeft = coverRect.Right + 8;
+        var text = new Rect(textLeft, 0, Math.Max(0, textRight - textLeft), height);
+        return new MediaLayout(coverRect, text, viz, previous, play, next);
     }
 
     public MediaPart HitTest(Point p)
@@ -90,13 +111,27 @@ internal sealed class MediaStrip : FrameworkElement
     /// <summary>Settings: without the visualizer its room goes to the title.</summary>
     public bool ShowVisualizer { get; set; } = true;
 
-    public MediaLayout CurrentLayout => MediaLayout.Compute(Level, ActualWidth, ActualHeight, ShowVisualizer && Media?.IsPlaying == true);
+    /// <summary>Settings: the transport buttons (off: the widget is narrower, the panel keeps them).</summary>
+    public bool ShowButtons { get; set; } = true;
+
+    public MediaLayout CurrentLayout => MediaLayout.Compute(Level, ActualWidth, ActualHeight, ShowVisualizer, ShowButtons);
 
     protected override void OnRender(DrawingContext dc)
     {
         if (Media is not { } m || Level == SizeLevel.Hidden || ActualHeight <= 0) return;
         double ppd = VisualTreeHelper.GetDpi(this).PixelsPerDip;
         var layout = CurrentLayout;
+
+        // Icon only, in the shared button style: the cover, smaller, inside the button shape.
+        if (Level == SizeLevel.Icon && !IconChrome.Own)
+        {
+            IconChrome.Draw(dc, RenderSize, Palette, Hovered == MediaPart.Open, Pressed == MediaPart.Open);
+            var shape = IconChrome.Shape(RenderSize);
+            bool round = IconChrome.Style == IconStyle.Circle;
+            var inner = Rect.Inflate(shape, round ? -5 : -6, round ? -5 : -6);
+            if (inner.Width >= 8) DrawCover(dc, m, inner, round ? inner.Width / 2 : 4, ppd);
+            return;
+        }
 
         // Hover highlight on the "open" area (cover + text).
         if (Hovered == MediaPart.Open)
@@ -107,20 +142,7 @@ internal sealed class MediaStrip : FrameworkElement
             dc.DrawRoundedRectangle(Pressed == MediaPart.Open ? Palette.Pressed : Palette.Hover, null, area, 4, 4);
         }
 
-        // Cover (rounded), or a note glyph when the app sends none.
-        var cover = layout.Cover;
-        dc.PushClip(new RectangleGeometry(cover, 4, 4));
-        if (m.Cover is { } image)
-        {
-            dc.DrawImage(image, cover);
-        }
-        else
-        {
-            dc.DrawRectangle(Palette.Track, null, cover);
-            var note = Text("♪", NoteFace, cover.Height * 0.5, Palette.Secondary, ppd);
-            dc.DrawText(note, new Point(cover.Left + (cover.Width - note.Width) / 2, cover.Top + (cover.Height - note.Height) / 2));
-        }
-        dc.Pop();
+        DrawCover(dc, m, layout.Cover, 4, ppd);
 
         // Title and artist, one line each, trimmed.
         if (!layout.Text.IsEmpty && layout.Text.Width > 12)
@@ -136,6 +158,23 @@ internal sealed class MediaStrip : FrameworkElement
         DrawButton(dc, layout.Previous, MediaPart.Previous, GlyphPrevious, m.CanPrevious, 12, ppd);
         DrawButton(dc, layout.PlayPause, MediaPart.PlayPause, m.IsPlaying ? GlyphPause : GlyphPlay, m.CanPlayPause, 14, ppd);
         DrawButton(dc, layout.Next, MediaPart.Next, GlyphNext, m.CanNext, 12, ppd);
+    }
+
+    /// <summary>The cover, rounded (a circle when the radius is half the side), or a note glyph when the app sends none.</summary>
+    private void DrawCover(DrawingContext dc, MediaSnapshot m, Rect cover, double radius, double ppd)
+    {
+        dc.PushClip(new RectangleGeometry(cover, radius, radius));
+        if (m.Cover is { } image)
+        {
+            dc.DrawImage(image, cover);
+        }
+        else
+        {
+            dc.DrawRectangle(Palette.Track, null, cover);
+            var note = Text("♪", NoteFace, cover.Height * 0.5, Palette.Secondary, ppd);
+            dc.DrawText(note, new Point(cover.Left + (cover.Width - note.Width) / 2, cover.Top + (cover.Height - note.Height) / 2));
+        }
+        dc.Pop();
     }
 
     private void DrawButton(DrawingContext dc, Rect rect, MediaPart part, string glyph, bool enabled, double size, double ppd)
@@ -163,14 +202,25 @@ internal sealed class MediaStrip : FrameworkElement
     }
 }
 
-/// <summary>The visualizer: <see cref="BarCount"/> bars growing from the middle. Re-rendered per frame.</summary>
+/// <summary>
+/// The visualizer: bars growing from the middle, re-rendered per frame. <see cref="BarCount"/> of
+/// them, or <see cref="CompactBarCount"/> in a compact widget (each the louder of two bands).
+/// With all levels at zero (nothing plays) they rest as a row of dots.
+/// </summary>
 internal sealed class AudioBars : FrameworkElement
 {
     public const int BarCount = Pulse.Media.Audio.AudioVisualizer.BandCount;
+    public const int CompactBarCount = BarCount / 2;
+
+    /// <summary>Bar width plus the gap, in DIPs.</summary>
+    public const double Pitch = 3;
 
     private float[] _levels = new float[BarCount];
 
     public Brush Fill { get; set; } = Palette.Dark.Normal;
+
+    /// <summary><see cref="BarCount"/> or <see cref="CompactBarCount"/>.</summary>
+    public int Count { get; set; } = BarCount;
 
     public void SetLevels(float[] levels)
     {
@@ -183,10 +233,13 @@ internal sealed class AudioBars : FrameworkElement
         double h = ActualHeight;
         if (h <= 0) return;
         double mid = h / 2;
-        for (int i = 0; i < BarCount && i < _levels.Length; i++)
+        int group = Count >= _levels.Length || Count <= 0 ? 1 : Math.Max(1, _levels.Length / Count);
+        for (int i = 0; i < Count; i++)
         {
-            double bar = Math.Max(1.5, _levels[i] * h);
-            dc.DrawRoundedRectangle(Fill, null, new Rect(i * 3, mid - bar / 2, 2, bar), 1, 1);
+            float level = 0;
+            for (int k = i * group; k < (i + 1) * group && k < _levels.Length; k++) level = Math.Max(level, _levels[k]);
+            double bar = Math.Max(1.5, level * h);
+            dc.DrawRoundedRectangle(Fill, null, new Rect(i * Pitch, mid - bar / 2, Pitch - 1, bar), 1, 1);
         }
     }
 }

@@ -1,3 +1,4 @@
+using System.Windows.Media;
 using Pulse.Core;
 using Pulse.Taskbar.Layout;
 
@@ -10,8 +11,13 @@ namespace Pulse.Taskbar.Hosting;
 /// </summary>
 internal sealed class TaskbarHost : IDisposable
 {
-    private readonly Dictionary<string, (WidgetWindow Window, IWidgetView View)> _widgets = new();
+    /// <summary>How often the separators look at the taskbar's theme again (when nothing else moves).</summary>
+    private static readonly TimeSpan SeparatorColorCheck = TimeSpan.FromSeconds(5);
+
+    private readonly Dictionary<string, (WidgetWindow Window, IWidgetView View, WidgetFrame Frame)> _widgets = new();
     private readonly IReadOnlyList<ModuleDefinition> _modules;
+    private readonly Func<Color> _separatorColor;
+    private DateTime _separatorColorAt;
     private readonly Func<string, bool> _isAvailable;
     private readonly Action<string, Exception> _onFault;
     private volatile bool _broken;
@@ -20,9 +26,11 @@ internal sealed class TaskbarHost : IDisposable
 
     /// <param name="isAvailable">False for a module paused or turned off after faults: it is not shown.</param>
     /// <param name="onFault">Called (on this thread) when a widget throws; the widget is already removed.</param>
+    /// <param name="separatorColor">The separators' color (taskbar UI thread); null: a light gray.</param>
     public TaskbarHost(nint taskbarHwnd, WidgetContext context, IReadOnlyList<ModuleDefinition> modules,
-                       Func<string, bool> isAvailable, Action<string, Exception> onFault)
+                       Func<string, bool> isAvailable, Action<string, Exception> onFault, Func<Color>? separatorColor = null)
     {
+        _separatorColor = separatorColor ?? (() => Color.FromArgb(0x40, 0xFF, 0xFF, 0xFF));
         TaskbarHwnd = taskbarHwnd;
         Context = context;
         _modules = modules;
@@ -46,6 +54,7 @@ internal sealed class TaskbarHost : IDisposable
     {
         if (_disposing || _broken) return;
 
+        var color = SeparatorColor();
         foreach (var placement in layout.Placements)
         {
             // A layout posted before a fault may still name a module that is paused now.
@@ -70,7 +79,8 @@ internal sealed class TaskbarHost : IDisposable
                     throw new InjectedFaultException(placement.Id, "apply");
                 }
                 widget.View.Apply(new WidgetState(placement.Level, scale, edge, placement.Rect));
-                widget.Window.Place(placement.Rect, visible);
+                widget.Frame.Place(placement, scale, edge, color);
+                widget.Window.Place(placement.Window, visible);
             }
             catch (Exception ex)
             {
@@ -80,17 +90,18 @@ internal sealed class TaskbarHost : IDisposable
         }
     }
 
-    private (WidgetWindow Window, IWidgetView View) Create(string id)
+    private (WidgetWindow Window, IWidgetView View, WidgetFrame Frame) Create(string id)
     {
         var definition = _modules.First(m => m.Request.Id == id);
         var view = definition.CreateView(Context);
         try
         {
-            var window = new WidgetWindow(TaskbarHwnd, id, view.Element);
+            var frame = new WidgetFrame(view.Element);
+            var window = new WidgetWindow(TaskbarHwnd, id, frame);
             window.Destroyed += OnWindowDestroyed;
-            _widgets[id] = (window, view);
+            _widgets[id] = (window, view, frame);
             Log.Info($"Widget '{id}' created on taskbar #{Context.TaskbarIndex} ({Context.MonitorName}): {window.Describe()}");
-            return (window, view);
+            return (window, view, frame);
         }
         catch
         {
@@ -134,12 +145,36 @@ internal sealed class TaskbarHost : IDisposable
     {
         if (_disposing || _broken) return 0;
         int fixedCount = 0;
-        foreach (var (window, _) in _widgets.Values)
+        foreach (var (window, _, _) in _widgets.Values)
         {
             if (window.EnsureOnTop()) fixedCount++;
         }
+        RefreshSeparators();
         if (fixedCount > 0) Log.Info($"Z-order restored for {fixedCount} widget(s) on taskbar #{Context.TaskbarIndex}");
         return fixedCount;
+    }
+
+    /// <summary>The taskbar switched between light and dark: the separators follow within a few seconds.</summary>
+    private void RefreshSeparators()
+    {
+        var now = DateTime.UtcNow;
+        if (now - _separatorColorAt < SeparatorColorCheck) return;
+        var color = SeparatorColor();
+        foreach (var (_, _, frame) in _widgets.Values)
+        {
+            if (frame.SetColor(color)) frame.InvalidateVisual();
+        }
+    }
+
+    private Color SeparatorColor()
+    {
+        _separatorColorAt = DateTime.UtcNow;
+        try { return _separatorColor(); }
+        catch (Exception ex)
+        {
+            Log.Warn($"Separator color: {ex.Message}");
+            return Color.FromArgb(0x40, 0x80, 0x80, 0x80);
+        }
     }
 
     private void OnWindowDestroyed(WidgetWindow window)
@@ -152,7 +187,7 @@ internal sealed class TaskbarHost : IDisposable
     public void Dispose()
     {
         _disposing = true;
-        foreach (var (window, view) in _widgets.Values)
+        foreach (var (window, view, _) in _widgets.Values)
         {
             try
             {

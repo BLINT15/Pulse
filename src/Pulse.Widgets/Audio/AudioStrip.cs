@@ -88,7 +88,11 @@ internal sealed class AudioStrip : FrameworkElement
         double ppd = VisualTreeHelper.GetDpi(this).PixelsPerDip;
         var layout = CurrentLayout;
 
-        if (Hovered == AudioPart.Open)
+        if (Level == SizeLevel.Icon && !IconChrome.Own)
+        {
+            IconChrome.Draw(dc, RenderSize, Palette, Hovered == AudioPart.Open, Pressed == AudioPart.Open); // shared button style
+        }
+        else if (Hovered == AudioPart.Open)
         {
             var area = layout.Text.IsEmpty ? layout.Output : Rect.Union(layout.Output, layout.Text);
             Highlight(dc, area, Pressed == AudioPart.Open);

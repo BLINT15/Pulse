@@ -42,6 +42,7 @@ public sealed class Palette
         CardBackground = Brush(light ? 0x80FFFFFFu : 0x30FFFFFFu);
         CardBorder = Brush(light ? 0x14000000u : 0x14FFFFFFu);
         SolidFlyoutBackground = Brush(light ? 0xF5F3F3F3u : 0xF5202020u);
+        SeparatorColor = light ? Color.FromArgb(0x3D, 0, 0, 0) : Color.FromArgb(0x55, 0xFF, 0xFF, 0xFF);
     }
 
     /// <summary>The default (Pulse blue) palettes.</summary>
@@ -67,6 +68,9 @@ public sealed class Palette
     public SolidColorBrush CardBackground { get; }
     public SolidColorBrush CardBorder { get; }
     public SolidColorBrush SolidFlyoutBackground { get; }
+
+    /// <summary>The thin line between taskbar widgets (it fades out at both ends).</summary>
+    public Color SeparatorColor { get; }
 
     /// <summary>Load color: normal under 70%, warning under 90%, critical above.</summary>
     public SolidColorBrush ForLoad(double percent) => percent >= 90 ? Critical : percent >= 70 ? Warning : Normal;

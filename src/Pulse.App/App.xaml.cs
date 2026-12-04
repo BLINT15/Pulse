@@ -123,6 +123,7 @@ public partial class App : Application
         Log.Info($"Settings: {settings.FilePath} ({settings.LoadedFrom})");
 
         Palette.Configure(s.Theme, s.Accent);
+        IconChrome.Style = s.IconStyle;
         var sensors = _sensors = new SensorService();
         ApplySensors(s);
         var media = _media = new MediaService();
@@ -153,7 +154,11 @@ public partial class App : Application
             ]));
         });
 
-        _manager = new TaskbarManager(ModulesFor);
+        _manager = new TaskbarManager(ModulesFor)
+        {
+            LayoutOptions = LayoutFor(s),
+            SeparatorColor = () => Palette.ForTaskbar().SeparatorColor,
+        };
         _manager.ModuleFaulted += (decision, _) => Dispatcher.BeginInvoke(() => OnWidgetFault(decision));
         _systemEvents = new SystemEventsWindow(_manager);
 
@@ -260,20 +265,20 @@ public partial class App : Application
         var modules = new List<ModuleDefinition>();
         // Clicks arrive on the taskbar UI thread; the flyouts live on the main UI thread.
         if (s.SystemWidget.Enabled && monitor.Shows(WidgetIds.System))
-            modules.Add(Placed(SystemWidget.Definition(_sensors!, _frameRate, a => Dispatcher.BeginInvoke(() => _systemFlyouts!.Toggle(a))), s.SystemWidget));
+            modules.Add(Placed(SystemWidget.Definition(_sensors!, _frameRate, a => Dispatcher.BeginInvoke(() => _systemFlyouts!.Toggle(a))), s));
         if (s.MediaWidget.Enabled && monitor.Shows(WidgetIds.Media))
             modules.Add(Placed(MediaWidget.Definition(_media!, _visualizer!, a => Dispatcher.BeginInvoke(() => _mediaFlyouts!.Toggle(a)),
-                new MediaWidgetOptions(s.Visualizer, s.VisualizerColor == AccentSource.Cover)), s.MediaWidget));
+                new MediaWidgetOptions(s.Visualizer, s.VisualizerColor == AccentSource.Cover, s.MediaButtons)), s));
         if (s.AudioWidget.Enabled && monitor.Shows(WidgetIds.Audio))
             modules.Add(Placed(AudioWidget.Definition(_audio!, a => Dispatcher.BeginInvoke(() => _audioFlyouts!.Toggle(a)),
-                () => Dispatcher.BeginInvoke(ToggleMicrophone)), s.AudioWidget));
+                () => Dispatcher.BeginInvoke(ToggleMicrophone)), s));
         if (s.PomodoroWidget.Enabled && monitor.Shows(WidgetIds.Pomodoro))
             modules.Add(Placed(PomodoroWidget.Definition(_pomodoro!, a => Dispatcher.BeginInvoke(() => _pomodoroFlyouts!.Toggle(a)),
-                () => Dispatcher.BeginInvoke(_pomodoro!.Toggle)), s.PomodoroWidget));
+                () => Dispatcher.BeginInvoke(_pomodoro!.Toggle)), s));
         if (s.ClipboardWidget.Enabled && monitor.Shows(WidgetIds.Clipboard))
-            modules.Add(Placed(ClipboardWidget.Definition(_clipboard!, a => Dispatcher.BeginInvoke(() => _clipboardFlyouts!.Toggle(a))), s.ClipboardWidget));
+            modules.Add(Placed(ClipboardWidget.Definition(_clipboard!, a => Dispatcher.BeginInvoke(() => _clipboardFlyouts!.Toggle(a))), s));
         if (s.ToolsWidget.Enabled && monitor.Shows(WidgetIds.Tools) && _toolsFlyouts is not null)
-            modules.Add(Placed(ToolsWidget.Definition(_youTube, a => Dispatcher.BeginInvoke(() => _toolsFlyouts.Toggle(a))), s.ToolsWidget));
+            modules.Add(Placed(ToolsWidget.Definition(_youTube, a => Dispatcher.BeginInvoke(() => _toolsFlyouts.Toggle(a))), s));
         if (_spike) modules.Add(SpikeWidget.Definition);
         return modules;
     }
@@ -298,10 +303,18 @@ public partial class App : Application
             "A beállítások módosításakor vagy a Pulse újraindításakor újra próbálkozom. A részletek a naplóban vannak.");
     }
 
-    private static ModuleDefinition Placed(ModuleDefinition module, WidgetSettings widget) => module with
+    /// <summary>The user's side, size limit and order for a widget (its id is the module's id).</summary>
+    private static ModuleDefinition Placed(ModuleDefinition module, PulseSettings settings)
+    {
+        var widget = settings.Widget(module.Request.Id);
+        return Placed(module, widget, settings.OrderOf(module.Request.Id));
+    }
+
+    private static ModuleDefinition Placed(ModuleDefinition module, WidgetSettings widget, int order) => module with
     {
         Request = module.Request with
         {
+            Order = order,
             PreferredZone = widget.Side == WidgetSide.Right ? ZoneKind.AfterIcons : ZoneKind.BeforeIcons,
             NextToIcons = widget.Side == WidgetSide.BesideStart,
             MaxLevel = widget.MaxSize switch
@@ -313,12 +326,21 @@ public partial class App : Application
         },
     };
 
+    /// <summary>Separators between the widgets, or the plain gap.</summary>
+    private static LayoutOptions LayoutFor(PulseSettings s) => s.WidgetSeparators ? LayoutOptions.WithSeparators : LayoutOptions.Default;
+
     /// <summary>Main UI thread, after every change (settings window or control pipe).</summary>
     private void ApplySettings(PulseSettings old, PulseSettings now)
     {
         Log.Info("Settings changed");
         Palette.Configure(now.Theme, now.Accent);
-        if (now.AffectsTaskbar(old)) _manager?.Configure(ModulesFor, "settings changed");
+        if (now.AffectsTaskbar(old))
+        {
+            // Read by the widgets and the layout of the rebuilt taskbars.
+            IconChrome.Style = now.IconStyle;
+            if (_manager is not null) _manager.LayoutOptions = LayoutFor(now);
+            _manager?.Configure(ModulesFor, "settings changed");
+        }
         ApplySensors(now);
         if (_audio is not null) _audio.SwitchCommunications = now.Audio.SwitchCommunications;
         if (now.LockKeys != old.LockKeys) Safely("lock keys", () => ApplyLockKeys(now));

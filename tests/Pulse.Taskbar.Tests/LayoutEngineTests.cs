@@ -308,4 +308,139 @@ public class LayoutEngineTests
 
         Assert.All(levels, l => Assert.Equal(SizeLevel.Compact, l));
     }
+
+    // ---- order ------------------------------------------------------------------------------
+
+    [Fact]
+    public void Order_puts_modules_left_to_right_on_the_left_side_whatever_their_priority()
+    {
+        var media = Module("media", priority: 30, zone: ZoneKind.BeforeIcons, full: 100) with { Order = 1 };
+        var pomodoro = Module("pomodoro", priority: 15, zone: ZoneKind.BeforeIcons, full: 50) with { Order = 0 };
+
+        var result = LayoutEngine.Compute(Primary(), [media, pomodoro]);
+
+        Assert.Equal(new RectPx(8, 1396, 58, 1436), result.Find("pomodoro")!.Rect);   // first from the left edge
+        Assert.Equal(new RectPx(64, 1396, 164, 1436), result.Find("media")!.Rect);     // gap 6
+    }
+
+    [Fact]
+    public void Order_runs_left_to_right_on_the_right_side_too()
+    {
+        // The right side fills from the tray leftwards, but the order still reads left to right.
+        var audio = Module("audio", priority: 10, full: 40) with { Order = 0 };
+        var system = Module("system", priority: 20, full: 100) with { Order = 1 };
+
+        var result = LayoutEngine.Compute(Primary(), [system, audio]);
+
+        Assert.Equal(new RectPx(2221, 1396, 2321, 1436), result.Find("system")!.Rect); // next to the tray
+        Assert.Equal(new RectPx(2175, 1396, 2215, 1436), result.Find("audio")!.Rect);
+
+        var swapped = LayoutEngine.Compute(Primary(), [system with { Order = 0 }, audio with { Order = 1 }]);
+        Assert.Equal(new RectPx(2281, 1396, 2321, 1436), swapped.Find("audio")!.Rect);
+        Assert.Equal(new RectPx(2175, 1396, 2275, 1436), swapped.Find("system")!.Rect);
+    }
+
+    [Fact]
+    public void Order_runs_left_to_right_beside_the_start_button()
+    {
+        var tools = Module("tools", priority: 22, zone: ZoneKind.BeforeIcons, full: 112) with { NextToIcons = true, Order = 0 };
+        var clipboard = Module("clipboard", priority: 25, zone: ZoneKind.BeforeIcons, full: 38) with { NextToIcons = true, Order = 1 };
+
+        var result = LayoutEngine.Compute(Primary(), [tools, clipboard]);
+
+        Assert.Equal(new RectPx(704, 1396, 742, 1436), result.Find("clipboard")!.Rect); // right before Start
+        Assert.Equal(new RectPx(586, 1396, 698, 1436), result.Find("tools")!.Rect);
+
+        var swapped = LayoutEngine.Compute(Primary(), [tools with { Order = 1 }, clipboard with { Order = 0 }]);
+        Assert.Equal(new RectPx(630, 1396, 742, 1436), swapped.Find("tools")!.Rect);
+        Assert.Equal(new RectPx(586, 1396, 624, 1436), swapped.Find("clipboard")!.Rect);
+    }
+
+    [Fact]
+    public void Order_does_not_change_who_shrinks_first()
+    {
+        // Zone 1811..2329, usable 502. Both Full (300 + 250 + 6) do not fit: the lower priority shrinks,
+        // even though it comes first in the order.
+        var low = Module("low", priority: 10, full: 300, compact: 150) with { Order = 0 };
+        var high = Module("high", priority: 20, full: 250, compact: 120) with { Order = 1 };
+
+        var result = LayoutEngine.Compute(Primary(), [low, high]);
+
+        Assert.Equal(SizeLevel.Compact, result.Find("low")!.Level);
+        Assert.Equal(SizeLevel.Full, result.Find("high")!.Level);
+    }
+
+    // ---- separators -------------------------------------------------------------------------
+
+    [Fact]
+    public void Separators_widen_the_gap_and_mark_it_on_the_second_module()
+    {
+        var media = Module("media", zone: ZoneKind.BeforeIcons, full: 100) with { Order = 0 };
+        var pomodoro = Module("pomodoro", zone: ZoneKind.BeforeIcons, full: 50) with { Order = 1 };
+
+        var result = LayoutEngine.Compute(Primary(), [media, pomodoro], LayoutOptions.WithSeparators);
+
+        var first = result.Find("media")!;
+        var second = result.Find("pomodoro")!;
+        Assert.Equal(new RectPx(8, 1396, 108, 1436), first.Rect);
+        Assert.True(first.Separator.IsEmpty); // nothing before the first one
+        Assert.Equal(new RectPx(121, 1396, 171, 1436), second.Rect); // gap 13
+        Assert.Equal(new RectPx(108, 1396, 121, 1436), second.Separator);
+        Assert.Equal(new RectPx(108, 1396, 171, 1436), second.Window); // the window covers the gap too
+    }
+
+    [Fact]
+    public void Separators_on_the_right_side_sit_in_the_gap_towards_the_icons()
+    {
+        var audio = Module("audio", full: 40) with { Order = 0 };
+        var system = Module("system", full: 100) with { Order = 1 };
+
+        var result = LayoutEngine.Compute(Primary(), [audio, system], LayoutOptions.WithSeparators);
+
+        Assert.Equal(new RectPx(2221, 1396, 2321, 1436), result.Find("system")!.Rect);
+        Assert.True(result.Find("system")!.Separator.IsEmpty);
+        Assert.Equal(new RectPx(2168, 1396, 2208, 1436), result.Find("audio")!.Rect);
+        Assert.Equal(new RectPx(2208, 1396, 2221, 1436), result.Find("audio")!.Separator);
+    }
+
+    [Fact]
+    public void No_separator_between_groups_that_do_not_touch()
+    {
+        // The left edge group and the group beside Start are far apart: a line there would float.
+        var media = Module("media", zone: ZoneKind.BeforeIcons, full: 100);
+        var tools = Module("tools", zone: ZoneKind.BeforeIcons, full: 40) with { NextToIcons = true };
+
+        var result = LayoutEngine.Compute(Primary(), [media, tools], LayoutOptions.WithSeparators);
+
+        Assert.All(result.Placements, p => Assert.True(p.Separator.IsEmpty));
+        Assert.Equal(new RectPx(702, 1396, 742, 1436), result.Find("tools")!.Rect);
+    }
+
+    [Fact]
+    public void Separators_scale_with_the_monitor()
+    {
+        var a = Module("a", zone: ZoneKind.BeforeIcons, full: 100) with { Order = 0 };
+        var b = Module("b", zone: ZoneKind.BeforeIcons, full: 50) with { Order = 1 };
+        var input = new TaskbarLayoutInput(new RectPx(0, 0, 3840, 96), 2.0, TaskbarEdge.Bottom,
+            [new RectPx(1500, 0, 2300, 96)], new RectPx(1500, 0, 2300, 96));
+
+        var result = LayoutEngine.Compute(input, [a, b], LayoutOptions.WithSeparators);
+
+        Assert.Equal(new RectPx(16, 8, 216, 88), result.Find("a")!.Rect);
+        Assert.Equal(new RectPx(216, 8, 242, 88), result.Find("b")!.Separator); // 13 DIP = 26 px
+        Assert.Equal(new RectPx(242, 8, 342, 88), result.Find("b")!.Rect);
+    }
+
+    [Fact]
+    public void A_hidden_module_leaves_no_separator_behind()
+    {
+        // Zone 0..750, usable 734. a (Full 700) + gap + b: b has no room even as an icon and hides.
+        var a = Module("a", priority: 20, zone: ZoneKind.BeforeIcons, full: 700, compact: 690, icon: 680) with { Order = 0 };
+        var b = Module("b", priority: 10, zone: ZoneKind.BeforeIcons, full: 300, compact: 200, icon: 100) with { Order = 1 };
+
+        var result = LayoutEngine.Compute(Primary(), [a, b], LayoutOptions.WithSeparators);
+
+        Assert.Equal(SizeLevel.Hidden, result.Find("b")!.Level);
+        Assert.All(result.Placements, p => Assert.True(p.Separator.IsEmpty));
+    }
 }

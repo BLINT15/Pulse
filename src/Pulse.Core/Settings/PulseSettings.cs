@@ -17,6 +17,13 @@ public enum ThemeChoice { System, Light, Dark }
 /// <summary>The color of the load bars and graphs (high loads still turn yellow, then red).</summary>
 public enum AccentChoice { Pulse, Windows }
 
+/// <summary>
+/// How icon-only widgets look (a widget narrowed to its icon, and the clipboard, which is always
+/// one): <see cref="Default"/> keeps each widget's own look; the others give every one the same
+/// button shape: a rounded tile, a circle, a thin outline, or a tile tinted with the accent color.
+/// </summary>
+public enum IconStyle { Default, Tile, Circle, Outline, Accent }
+
 /// <summary>The taskbar widgets' ids, as the settings and the taskbar layout know them.</summary>
 public static class WidgetIds
 {
@@ -28,6 +35,13 @@ public static class WidgetIds
     public const string Tools = "tools";
 
     public static IReadOnlyList<string> All { get; } = [System, Media, Audio, Pomodoro, Clipboard, Tools];
+
+    /// <summary>
+    /// The order of the widgets before anyone changes it, left to right within each side. It matches
+    /// the layout of the versions before the order could be set: media then Pomodoro on the left,
+    /// the toolbar then the clipboard beside Start, audio, system, clipboard on the right.
+    /// </summary>
+    public static IReadOnlyList<string> DefaultOrder { get; } = [Media, Pomodoro, Tools, Audio, System, Clipboard];
 }
 
 /// <summary>One taskbar widget: shown or not, on which side of the taskbar icons, and how big at most.</summary>
@@ -227,6 +241,20 @@ public sealed record PulseSettings
     public bool Visualizer { get; init; } = true;
     public AccentSource VisualizerColor { get; init; } = AccentSource.Cover;
 
+    /// <summary>Previous, play / pause and next on the media widget; off: the widget is narrower (the panel keeps them).</summary>
+    public bool MediaButtons { get; init; } = true;
+
+    /// <summary>
+    /// Widget ids (<see cref="WidgetIds"/>), left to right on a horizontal taskbar (top to bottom on a
+    /// vertical one). Only the order within a side counts: each side takes its widgets in this order.
+    /// </summary>
+    public string[] WidgetOrder { get; init; } = [.. WidgetIds.DefaultOrder];
+
+    /// <summary>A thin vertical line between widgets that sit next to each other.</summary>
+    public bool WidgetSeparators { get; init; } = true;
+
+    public IconStyle IconStyle { get; init; } = IconStyle.Default;
+
     /// <summary>Sensor sampling period: 1, 2 or 5 seconds.</summary>
     public int SensorIntervalSeconds { get; init; } = 1;
 
@@ -301,7 +329,39 @@ public sealed record PulseSettings
         Pomodoro = (Pomodoro ?? new()).Normalized(),
         Clipboard = (Clipboard ?? new()).Normalized(),
         Fps = Fps ?? new(),
+        WidgetOrder = NormalizeOrder(WidgetOrder),
+        IconStyle = Enum.IsDefined(IconStyle) ? IconStyle : IconStyle.Default,
     };
+
+    /// <summary>Position of a widget in <see cref="WidgetOrder"/> (lower: further left).</summary>
+    public int OrderOf(string widgetId)
+    {
+        int i = Array.IndexOf(WidgetOrder, widgetId);
+        return i >= 0 ? i : WidgetOrder.Length + WidgetIds.All.ToList().IndexOf(widgetId);
+    }
+
+    /// <summary>
+    /// The enabled widgets of one side, left to right (the order the taskbar shows them in).
+    /// </summary>
+    public IReadOnlyList<string> WidgetsOn(WidgetSide side) =>
+        WidgetIds.All.Where(id => Widget(id) is { Enabled: true } w && w.Side == side).OrderBy(OrderOf).ToList();
+
+    /// <summary>
+    /// Moves a widget one place left (-1) or right (+1) among the enabled widgets of its side; at
+    /// the end of the side nothing changes. The widgets elsewhere keep their positions.
+    /// </summary>
+    public PulseSettings MoveWidget(string widgetId, int direction)
+    {
+        var row = WidgetsOn(Widget(widgetId).Side).ToList();
+        int i = row.IndexOf(widgetId);
+        int j = i + Math.Sign(direction);
+        if (i < 0 || direction == 0 || j < 0 || j >= row.Count) return this;
+
+        var order = NormalizeOrder(WidgetOrder).ToArray();
+        int a = Array.IndexOf(order, widgetId), b = Array.IndexOf(order, row[j]);
+        (order[a], order[b]) = (order[b], order[a]);
+        return this with { WidgetOrder = order };
+    }
 
     /// <summary>True when the taskbar widgets have to be rebuilt to reflect the change.</summary>
     public bool AffectsTaskbar(PulseSettings other) =>
@@ -314,7 +374,28 @@ public sealed record PulseSettings
         !SameMonitors(Monitors, other.Monitors) ||
         Visualizer != other.Visualizer ||
         VisualizerColor != other.VisualizerColor ||
+        MediaButtons != other.MediaButtons ||
+        !WidgetOrder.SequenceEqual(other.WidgetOrder) ||
+        WidgetSeparators != other.WidgetSeparators ||
+        IconStyle != other.IconStyle ||
         Accent != other.Accent;
+
+    /// <summary>
+    /// Every known widget once: the listed ones in their order (unknown ids and repeats dropped),
+    /// then the missing ones in the default order. A list that is fine already is returned as is.
+    /// </summary>
+    private static string[] NormalizeOrder(string[]? order)
+    {
+        var result = new List<string>(WidgetIds.All.Count);
+        foreach (var id in order ?? [])
+        {
+            var known = WidgetIds.All.FirstOrDefault(k => string.Equals(k, id, StringComparison.OrdinalIgnoreCase));
+            if (known is not null && !result.Contains(known)) result.Add(known);
+        }
+        foreach (var id in WidgetIds.DefaultOrder)
+            if (!result.Contains(id)) result.Add(id);
+        return order is not null && order.SequenceEqual(result, StringComparer.Ordinal) ? order : [.. result];
+    }
 
     private static WidgetSettings NormalizeWidget(WidgetSettings? widget, WidgetSide defaultSide, bool enabled = true) =>
         widget is null ? new() { Side = defaultSide, Enabled = enabled }

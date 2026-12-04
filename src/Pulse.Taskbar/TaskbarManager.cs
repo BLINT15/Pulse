@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using System.Windows.Media;
 using System.Windows.Threading;
 using Pulse.Core;
 using Pulse.Taskbar.Discovery;
@@ -27,6 +28,7 @@ public sealed class TaskbarManager : IDisposable
     private static readonly TimeSpan FallbackGrace = TimeSpan.FromSeconds(10);
 
     private volatile Func<TaskbarInfo, IReadOnlyList<ModuleDefinition>> _modulesFor;
+    private volatile LayoutOptions _layoutOptions = LayoutOptions.Default;
     private readonly Dictionary<nint, State> _states = new();
     private readonly List<TaskbarHost> _uiHosts = new(); // taskbar UI thread only
     private readonly AutoResetEvent _signal = new(false);
@@ -69,6 +71,19 @@ public sealed class TaskbarManager : IDisposable
         get => _relaxed;
         set => _relaxed = value;
     }
+
+    /// <summary>
+    /// Spacing of the widgets (separators or not). Takes effect at the next layout; set it before
+    /// <see cref="Configure"/> so the rebuilt widgets start with it.
+    /// </summary>
+    public LayoutOptions LayoutOptions
+    {
+        get => _layoutOptions;
+        set => _layoutOptions = value ?? LayoutOptions.Default;
+    }
+
+    /// <summary>The separators' color, asked on the taskbar UI thread (it follows the taskbar's theme).</summary>
+    public Func<Color>? SeparatorColor { get; set; }
 
     /// <summary>Which widgets failed, which are paused and which are off.</summary>
     public ModuleHealth Health { get; } = new();
@@ -272,7 +287,7 @@ public sealed class TaskbarManager : IDisposable
                 var input = new TaskbarLayoutInput(st.Info.Bounds, st.Info.Scale, st.Info.Edge, probe.Obstacles, probe.MainCluster);
                 // A widget paused after a fault leaves its space to the others until it comes back.
                 var requests = st.Host.Requests.Where(r => Health.IsAvailable(r.Id, now)).ToList();
-                var layout = LayoutEngine.Compute(input, requests, previous: st.Layout);
+                var layout = LayoutEngine.Compute(input, requests, _layoutOptions, previous: st.Layout);
                 var host = st.Host;
                 if (st.NeedsApply || !layout.SameAs(st.Layout))
                 {
@@ -366,7 +381,7 @@ public sealed class TaskbarManager : IDisposable
             modules = [];
         }
         var host = new TaskbarHost(info.Hwnd, new WidgetContext(index, info.IsPrimary, info.MonitorName), modules,
-                                   id => Health.IsAvailable(id, DateTime.UtcNow), OnWidgetFault);
+                                   id => Health.IsAvailable(id, DateTime.UtcNow), OnWidgetFault, SeparatorColor);
         Ui.Post(() => _uiHosts.Add(host));
         return host;
     }

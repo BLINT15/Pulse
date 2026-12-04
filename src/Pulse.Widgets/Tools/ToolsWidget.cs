@@ -161,6 +161,18 @@ internal sealed class ToolsButton : FrameworkElement
         double ppd = VisualTreeHelper.GetDpi(this).PixelsPerDip;
         var style = Styles.GetValue(Palette, p => new PillStyle(p));
 
+        // Icon only, in the shared button style (settings: Gombstílus) instead of the small pill.
+        if (!(Level == SizeLevel.Full && ActualWidth >= FullWidthDip - 1) && !IconChrome.Own)
+        {
+            IconChrome.Draw(dc, RenderSize, Palette, Hovered, Pressed);
+            var shape = IconChrome.Shape(RenderSize);
+            var center = new Point(shape.X + shape.Width / 2, shape.Y + shape.Height / 2);
+            if (Progress is { } working) DrawRing(dc, style, center, shape.Width / 2 - 4, working);
+            var glyph = Glyph(Progress is null ? IconSize : IconSize - 3, style, ppd);
+            dc.DrawText(glyph, new Point(center.X - glyph.Width / 2, center.Y - glyph.Height / 2));
+            return;
+        }
+
         double height = Math.Min(PillHeight, ActualHeight - 4);
         var pill = new Rect(0.5, Math.Round((ActualHeight - height) / 2) + 0.5, ActualWidth - 1, height - 1);
         double radius = pill.Height / 2;

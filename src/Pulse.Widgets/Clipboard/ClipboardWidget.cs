@@ -39,6 +39,7 @@ public sealed class ClipboardWidget : IWidgetView, IDisposable
     private WidgetState? _state;
     private int _scheduled;
     private bool _hovered;
+    private bool _pressed;
 
     private ClipboardWidget(WidgetContext context, ClipboardHistory history, Action<WidgetActivation> onOpen)
     {
@@ -51,15 +52,17 @@ public sealed class ClipboardWidget : IWidgetView, IDisposable
         _root = new Border { Focusable = false, SnapsToDevicePixels = true, UseLayoutRounding = true, Child = _icon, CornerRadius = new CornerRadius(4) };
         UpdateBackground();
         _root.MouseEnter += (_, _) => { _hovered = true; UpdateBackground(); };
-        _root.MouseLeave += (_, _) => { _hovered = false; UpdateBackground(); };
+        _root.MouseLeave += (_, _) => { _hovered = false; _pressed = false; UpdateBackground(); };
         _root.MouseLeftButtonDown += (_, e) =>
         {
             e.Handled = true;
-            _root.Background = _icon.Palette.Pressed;
+            _pressed = true;
+            UpdateBackground();
         };
         _root.MouseLeftButtonUp += (_, e) =>
         {
             e.Handled = true;
+            _pressed = false;
             UpdateBackground();
             if (_state is { } s) _onOpen(new WidgetActivation(_context, s.Rect, s.Edge, s.Scale));
         };
@@ -100,7 +103,21 @@ public sealed class ClipboardWidget : IWidgetView, IDisposable
         _icon.InvalidateVisual();
     }
 
-    private void UpdateBackground() => _root.Background = _hovered ? _icon.Palette.Hover : _icon.Palette.HitTestable;
+    /// <summary>Hover and press: the widget's own highlight, or the shared button shape (settings: Gombstílus).</summary>
+    private void UpdateBackground()
+    {
+        var palette = _icon.Palette;
+        if (IconChrome.Own)
+        {
+            _root.Background = _pressed ? palette.Pressed : _hovered ? palette.Hover : palette.HitTestable;
+            return;
+        }
+        _root.Background = palette.HitTestable;
+        if (_icon.Hovered == _hovered && _icon.Pressed == _pressed) return;
+        _icon.Hovered = _hovered;
+        _icon.Pressed = _pressed;
+        _icon.InvalidateVisual();
+    }
 
     private void CheckTheme()
     {
@@ -130,11 +147,14 @@ internal sealed class ClipboardIcon : FrameworkElement
     public Palette Palette { get; set; } = Palette.Dark;
     public int Count { get; set; }
     public bool Paused { get; set; }
+    public bool Hovered { get; set; }
+    public bool Pressed { get; set; }
 
     protected override void OnRender(DrawingContext dc)
     {
         if (Level == SizeLevel.Hidden || ActualHeight <= 0) return;
         double ppd = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+        IconChrome.Draw(dc, RenderSize, Palette, Hovered, Pressed);
         var glyph = new FormattedText(ClipboardWidget.Glyph, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, IconFace, 15,
             Paused ? Palette.Secondary : Palette.Foreground, ppd);
         double gx = (ActualWidth - glyph.Width) / 2 - 2;

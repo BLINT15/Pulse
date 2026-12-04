@@ -47,6 +47,7 @@ public sealed class SystemWidget : IWidgetView, IDisposable
     private WidgetState? _state;
     private long _themeCheckedAt;
     private bool _hovered;
+    private bool _pressed;
 
     private SystemWidget(WidgetContext context, SensorService sensors, FrameRateMonitor? frames, Action<WidgetActivation> onActivate)
     {
@@ -69,14 +70,16 @@ public sealed class SystemWidget : IWidgetView, IDisposable
         _themeCheckedAt = Stopwatch.GetTimestamp();
 
         _root.MouseEnter += (_, _) => { _hovered = true; UpdateBackground(); };
-        _root.MouseLeave += (_, _) => { _hovered = false; UpdateBackground(); };
+        _root.MouseLeave += (_, _) => { _hovered = false; _pressed = false; UpdateBackground(); };
         _root.MouseLeftButtonDown += (_, e) =>
         {
-            _root.Background = _strip.Palette.Pressed;
+            _pressed = true;
+            UpdateBackground();
             e.Handled = true;
         };
         _root.MouseLeftButtonUp += (_, e) =>
         {
+            _pressed = false;
             UpdateBackground();
             e.Handled = true;
             if (_state is { } s) _onActivate(new WidgetActivation(_context, s.Rect, s.Edge, s.Scale));
@@ -100,6 +103,7 @@ public sealed class SystemWidget : IWidgetView, IDisposable
     {
         _state = state;
         _strip.Level = state.Level;
+        UpdateBackground(); // the shared button shape only applies at icon size
         // Display mode keeps 10-14 px text crisp at 100%; at higher scales ideal mode looks better.
         TextOptions.SetTextFormattingMode(_root, state.Scale <= 1.01 ? TextFormattingMode.Display : TextFormattingMode.Ideal);
         _strip.InvalidateVisual();
@@ -153,8 +157,21 @@ public sealed class SystemWidget : IWidgetView, IDisposable
         _strip.InvalidateVisual();
     }
 
-    private void UpdateBackground() =>
-        _root.Background = _hovered ? _strip.Palette.Hover : _strip.Palette.HitTestable;
+    /// <summary>
+    /// Hover and press: the widget's own highlight, or at icon size the shared button shape
+    /// (settings: Gombstílus).
+    /// </summary>
+    private void UpdateBackground()
+    {
+        var palette = _strip.Palette;
+        bool chrome = !IconChrome.Own && _strip.Level == SizeLevel.Icon;
+        _root.Background = chrome ? palette.HitTestable : _pressed ? palette.Pressed : _hovered ? palette.Hover : palette.HitTestable;
+        bool hovered = chrome && _hovered, pressed = chrome && _pressed;
+        if (_strip.Hovered == hovered && _strip.Pressed == pressed) return;
+        _strip.Hovered = hovered;
+        _strip.Pressed = pressed;
+        _strip.InvalidateVisual();
+    }
 
     public void Dispose()
     {

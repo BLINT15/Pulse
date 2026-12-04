@@ -82,7 +82,9 @@ internal sealed class PomodoroStrip : FrameworkElement
         var layout = CurrentLayout;
         var accent = PomodoroText.PhaseBrush(Palette, s);
 
-        if (Hovered == PomodoroPart.Open)
+        if (layout.Text.IsEmpty && !IconChrome.Own)
+            IconChrome.Draw(dc, RenderSize, Palette, Hovered == PomodoroPart.Open, Pressed == PomodoroPart.Open); // icon size, shared button style
+        else if (Hovered == PomodoroPart.Open)
             Highlight(dc, layout.Text.IsEmpty ? layout.Button : Rect.Union(layout.Button, layout.Text), Pressed == PomodoroPart.Open);
         else if (Hovered == PomodoroPart.Toggle)
             Highlight(dc, layout.Button, Pressed == PomodoroPart.Toggle);

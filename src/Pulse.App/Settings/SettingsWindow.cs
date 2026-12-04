@@ -281,6 +281,12 @@ internal sealed class SettingsWindow : Window
         panel.Children.Add(WidgetCard("\uE90F", "Eszközök", "Kis eszközök egy kattintásra; elsőként a YouTube-letöltő (videó vagy MP3).",
             s => s.ToolsWidget, (s, w) => s with { ToolsWidget = w }));
 
+        panel.Children.Add(Group("Sorrend és megjelenés"));
+        panel.Children.Add(OrderCard());
+        panel.Children.Add(Card("\uE784", "Elválasztó vonalak", "Vékony, a végein elhalványuló vonal az egymás mellett álló widgetek között.",
+            Switch(Current.WidgetSeparators, on => Change(s => s with { WidgetSeparators = on }))));
+        panel.Children.Add(IconStyleCard());
+
         panel.Children.Add(Group("Monitorok"));
         panel.Children.Add(Note("Monitoronként kikapcsolhatod a widgeteket, vagy csak egyeseket hagyhatsz el; " +
                                 "a széles kijelzőn például mind elfér, a kisebbeken elég a rendszerwidget."));
@@ -305,11 +311,15 @@ internal sealed class SettingsWindow : Window
     private UIElement BuildMedia()
     {
         var panel = new StackPanel();
-        panel.Children.Add(Card("\uE9E9", "Hangvizualizáció", "Mozgó sávok a médiawidgeten, amíg szól valami.",
+        panel.Children.Add(Card("\uE9E9", "Hangvizualizáció",
+            "Sávok a médiawidgeten: zene közben mozognak, szünetben pihennek, így a cím sem ugrál. Kompakt méretben feleannyi sáv.",
             Switch(Current.Visualizer, on => Change(s => s with { Visualizer = on }))));
         panel.Children.Add(Card("\uE790", "A sávok színe", null,
             Choice([(AccentSource.Cover, "Az albumborítóból"), (AccentSource.Windows, "A Windows kiemelőszíne")], Current.VisualizerColor,
                 v => Change(s => s with { VisualizerColor = v }))));
+        panel.Children.Add(Card("\uE768", "Vezérlőgombok",
+            "Előző, lejátszás / szünet és következő a médiawidgeten. Kikapcsolva keskenyebb a widget; a gombok a lejátszási panelen megmaradnak.",
+            Switch(Current.MediaButtons, on => Change(s => s with { MediaButtons = on }))));
         return panel;
     }
 
@@ -556,6 +566,151 @@ internal sealed class SettingsWindow : Window
         toggle.Margin = new Thickness(16, 0, 0, 0);
         row.Children.Add(toggle);
         return Card(glyph, title, description, row);
+    }
+
+    /// <summary>Icon and name of a widget, as the cards above call it.</summary>
+    private static (string Glyph, string Name) WidgetLabel(string id) => id switch
+    {
+        WidgetIds.System => ("\uE9D9", "Rendszer"),
+        WidgetIds.Media => ("\uE8D6", "Média"),
+        WidgetIds.Audio => ("\uE767", "Hang"),
+        WidgetIds.Pomodoro => ("\uE916", "Pomodoro"),
+        WidgetIds.Clipboard => ("\uE77F", "Vágólap"),
+        WidgetIds.Tools => ("\uE90F", "Eszközök"),
+        _ => ("\uE75B", id),
+    };
+
+    /// <summary>The enabled widgets of each side, left to right as on the taskbar, with arrows to move them.</summary>
+    private Border OrderCard()
+    {
+        var rows = new StackPanel { Margin = new Thickness(0, 10, 0, 0) };
+        foreach (var (side, label) in new[] { (WidgetSide.Left, "Bal oldal"), (WidgetSide.BesideStart, "A Start mellett"), (WidgetSide.Right, "Jobb oldal") })
+        {
+            var ids = Current.WidgetsOn(side);
+            if (ids.Count == 0) continue;
+            var row = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
+            var name = Secondary(label);
+            name.Width = 112;
+            name.Margin = new Thickness(0, 0, 0, 6);
+            name.VerticalAlignment = VerticalAlignment.Center;
+            DockPanel.SetDock(name, Dock.Left);
+            row.Children.Add(name);
+            var chips = new WrapPanel();
+            for (int i = 0; i < ids.Count; i++) chips.Children.Add(OrderChip(ids[i], canLeft: i > 0, canRight: i < ids.Count - 1));
+            row.Children.Add(chips);
+            rows.Children.Add(row);
+        }
+        if (rows.Children.Count == 0) rows.Children.Add(Secondary("Most egy widget sincs bekapcsolva."));
+        return Card("\uE8CB", "Sorrend",
+            "Balról jobbra, ahogy a tálcán állnak. A nyilakkal az oldalukon belül mozgathatod őket; az oldalt fent, a widgetnél választod.",
+            null, below: rows);
+    }
+
+    private Border OrderChip(string id, bool canLeft, bool canRight)
+    {
+        var (glyph, label) = WidgetLabel(id);
+        var content = new StackPanel { Orientation = Orientation.Horizontal };
+        content.Children.Add(ChipArrow("\uE76B", canLeft, $"{label} balra", () => MoveWidget(id, -1)));
+        content.Children.Add(new TextBlock
+        {
+            Text = glyph, FontFamily = new FontFamily(IconFont), FontSize = 14,
+            Margin = new Thickness(6, 0, 7, 0), VerticalAlignment = VerticalAlignment.Center,
+        });
+        var text = Text(label, 13, FontWeights.Normal);
+        text.TextWrapping = TextWrapping.NoWrap;
+        text.VerticalAlignment = VerticalAlignment.Center;
+        text.Margin = new Thickness(0, 0, 6, 1);
+        content.Children.Add(text);
+        content.Children.Add(ChipArrow("\uE76C", canRight, $"{label} jobbra", () => MoveWidget(id, +1)));
+        var chip = new Border
+        {
+            CornerRadius = new CornerRadius(6),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(3),
+            Margin = new Thickness(0, 0, 8, 6),
+            Child = content,
+        };
+        chip.SetResourceReference(Border.BackgroundProperty, "ControlFillColorDefaultBrush");
+        chip.SetResourceReference(Border.BorderBrushProperty, "CardStrokeColorDefaultBrush");
+        return chip;
+    }
+
+    private static Button ChipArrow(string glyph, bool enabled, string tip, Action click)
+    {
+        var b = new Button
+        {
+            Content = new TextBlock { Text = glyph, FontFamily = new FontFamily(IconFont), FontSize = 10 },
+            Padding = new Thickness(7, 6, 7, 6),
+            MinWidth = 0,
+            MinHeight = 0,
+            IsEnabled = enabled,
+            // At the end of its side the arrow has nowhere to go: hidden, but it keeps its room so the chips line up.
+            Visibility = enabled ? Visibility.Visible : Visibility.Hidden,
+            ToolTip = tip,
+            VerticalAlignment = VerticalAlignment.Center,
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+        };
+        System.Windows.Automation.AutomationProperties.SetName(b, tip);
+        b.Click += (_, _) => click();
+        return b;
+    }
+
+    private void MoveWidget(string id, int direction)
+    {
+        Change(s => s.MoveWidget(id, direction));
+        ShowPage(keepScroll: true);
+    }
+
+    /// <summary>The button style of icon-only widgets, as tiles with a preview each.</summary>
+    private Border IconStyleCard()
+    {
+        var tiles = new WrapPanel { Margin = new Thickness(0, 10, 0, 0) };
+        foreach (var (style, name, tip) in new[]
+                 {
+                     (IconStyle.Default, "Saját", "Minden widget a saját kinézetével, ahogy eddig"),
+                     (IconStyle.Tile, "Csempe", "Lekerekített, halvány hátterű négyzet, mint a tálca keresőmezője"),
+                     (IconStyle.Circle, "Kör", "Kör alakú, halvány hátterű gomb"),
+                     (IconStyle.Outline, "Keret", "Csak egy vékony keret, háttér nélkül"),
+                     (IconStyle.Accent, "Kiemelt", "A kiemelőszínnel (lásd Általános) színezett gomb"),
+                 })
+            tiles.Children.Add(StyleTile(style, name, tip, Current.IconStyle == style));
+        return Card("\uE771", "Gombstílus",
+            "Amikor egy widgetből csak az ikonja látszik (mert így állítottad, vagy kevés a hely), és a vágólapnál, ami mindig ikon.",
+            null, below: tiles);
+    }
+
+    private Border StyleTile(IconStyle style, string name, string tip, bool selected)
+    {
+        var stack = new StackPanel();
+        stack.Children.Add(new IconStylePreview(style) { Width = 64, Height = 44, HorizontalAlignment = HorizontalAlignment.Center });
+        var label = Text(name, 12, selected ? FontWeights.SemiBold : FontWeights.Normal);
+        label.HorizontalAlignment = HorizontalAlignment.Center;
+        label.Margin = new Thickness(0, 6, 0, 0);
+        stack.Children.Add(label);
+        var tile = new Border
+        {
+            Width = 90,
+            CornerRadius = new CornerRadius(6),
+            // The same outer size selected or not: the thicker border eats into the padding.
+            BorderThickness = new Thickness(selected ? 2 : 1),
+            Padding = new Thickness(selected ? 9 : 10, selected ? 7 : 8, selected ? 9 : 10, selected ? 7 : 8),
+            Margin = new Thickness(0, 0, 8, 6),
+            Child = stack,
+            Cursor = Cursors.Hand,
+            ToolTip = tip,
+        };
+        tile.SetResourceReference(Border.BackgroundProperty, "ControlFillColorDefaultBrush");
+        // Pulse's accent (readable on this window's background), not the Windows one, which can be a dark gray.
+        if (selected) tile.BorderBrush = Pulse.Widgets.Theme.Palette.ForPanels().Normal;
+        else tile.SetResourceReference(Border.BorderBrushProperty, "CardStrokeColorDefaultBrush");
+        tile.MouseLeftButtonUp += (_, _) =>
+        {
+            if (Current.IconStyle == style) return;
+            Change(s => s with { IconStyle = style });
+            ShowPage(keepScroll: true);
+        };
+        return tile;
     }
 
     /// <summary>An alert: on or off, and its threshold.</summary>
