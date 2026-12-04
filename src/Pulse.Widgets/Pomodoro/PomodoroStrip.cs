@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Windows;
 using System.Windows.Media;
 using Pulse.Core.Pomodoro;
@@ -63,10 +62,6 @@ internal readonly record struct PomodoroLayout(Rect Button, Rect Text)
 /// <summary>Play/pause button, countdown and phase, and a progress line, in one OnRender pass.</summary>
 internal sealed class PomodoroStrip : FrameworkElement
 {
-    private static readonly Typeface TimeFace = new(new FontFamily("Segoe UI Variable Display, Segoe UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
-    private static readonly Typeface LabelFace = new(new FontFamily("Segoe UI Variable Text, Segoe UI"), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
-    private static readonly Typeface IconFace = new(new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
-
     public SizeLevel Level { get; set; } = SizeLevel.Full;
     public Palette Palette { get; set; } = Palette.Dark;
     public PomodoroState? State { get; set; }
@@ -85,26 +80,26 @@ internal sealed class PomodoroStrip : FrameworkElement
         if (layout.Text.IsEmpty && !IconChrome.Own)
             IconChrome.Draw(dc, RenderSize, Palette, Hovered == PomodoroPart.Open, Pressed == PomodoroPart.Open); // icon size, shared button style
         else if (Hovered == PomodoroPart.Open)
-            Highlight(dc, layout.Text.IsEmpty ? layout.Button : Rect.Union(layout.Button, layout.Text), Pressed == PomodoroPart.Open);
+            StripDraw.Highlight(dc, Palette, layout.Text.IsEmpty ? layout.Button : Rect.Union(layout.Button, layout.Text), ActualHeight, Pressed == PomodoroPart.Open);
         else if (Hovered == PomodoroPart.Toggle)
-            Highlight(dc, layout.Button, Pressed == PomodoroPart.Toggle);
+            StripDraw.Highlight(dc, Palette, layout.Button, ActualHeight, Pressed == PomodoroPart.Toggle);
 
         if (layout.Text.IsEmpty)
         {
-            DrawRing(dc, layout.Button, s, accent);
+            // Icon level: a ring that fills up as the phase goes by.
+            StripDraw.Ring(dc, layout.Button, s.Phase == PomodoroPhase.Idle ? 0 : s.Progress, Palette.Track, accent);
             string glyph = s.Phase == PomodoroPhase.Idle ? PomodoroText.Stopwatch : s.Running ? PomodoroText.Pause : PomodoroText.Play;
-            Center(dc, Text(glyph, IconFace, 10, s.Running ? accent : Palette.Foreground, ppd), layout.Button);
+            StripDraw.Center(dc, StripDraw.Text(glyph, StripDraw.IconFace, 10, s.Running ? accent : Palette.Foreground, ppd), layout.Button);
             return;
         }
 
-        Center(dc, Text(s.Running ? PomodoroText.Pause : PomodoroText.Play, IconFace, 14, Palette.Foreground, ppd), layout.Button);
+        StripDraw.Center(dc, StripDraw.Text(s.Running ? PomodoroText.Pause : PomodoroText.Play, StripDraw.IconFace, 14, Palette.Foreground, ppd), layout.Button);
 
-        var time = Text(s.Clock, TimeFace, 14, s.Phase == PomodoroPhase.Idle ? Palette.Secondary : Palette.Foreground, ppd, layout.Text.Width);
-        double barHeight = 3;
-        double barY = ActualHeight - 6 - barHeight / 2;
+        var time = StripDraw.Text(s.Clock, StripDraw.TimeFace, 14, s.Phase == PomodoroPhase.Idle ? Palette.Secondary : Palette.Foreground, ppd, layout.Text.Width);
+        double barY = StripDraw.BarY(ActualHeight);
         if (Level == SizeLevel.Full)
         {
-            var label = Text(PomodoroText.Label(s), LabelFace, 10, Palette.Secondary, ppd, layout.Text.Width);
+            var label = StripDraw.Text(PomodoroText.Label(s), StripDraw.LabelFace, 10, Palette.Secondary, ppd, layout.Text.Width);
             double total = label.Height + time.Height - 4;
             double top = Math.Max(1, (barY - total) / 2);
             dc.DrawText(label, new Point(layout.Text.Left, top));
@@ -116,59 +111,6 @@ internal sealed class PomodoroStrip : FrameworkElement
         }
 
         // Progress along the bottom, in the phase's color.
-        var track = new Rect(layout.Text.Left, barY, Math.Max(0, layout.Text.Width - 2), barHeight);
-        dc.DrawRoundedRectangle(Palette.Track, null, track, 1.5, 1.5);
-        if (s.Phase != PomodoroPhase.Idle && s.Progress > 0)
-            dc.DrawRoundedRectangle(accent, null, new Rect(track.X, barY, Math.Max(barHeight, track.Width * s.Progress), barHeight), 1.5, 1.5);
-    }
-
-    /// <summary>Icon level: a ring that fills up as the phase goes by.</summary>
-    private void DrawRing(DrawingContext dc, Rect area, PomodoroState s, Brush accent)
-    {
-        double radius = Math.Min(area.Width, area.Height) / 2 - 7;
-        if (radius < 4) return;
-        var center = new Point(area.Left + area.Width / 2, area.Top + area.Height / 2);
-        var trackPen = new Pen(Palette.Track, 2.5);
-        dc.DrawEllipse(null, trackPen, center, radius, radius);
-        double progress = s.Phase == PomodoroPhase.Idle ? 0 : s.Progress;
-        if (progress <= 0) return;
-        var pen = new Pen(accent, 2.5) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
-        if (progress >= 0.999)
-        {
-            dc.DrawEllipse(null, pen, center, radius, radius);
-            return;
-        }
-        double angle = progress * 2 * Math.PI;
-        var start = new Point(center.X, center.Y - radius);
-        var end = new Point(center.X + radius * Math.Sin(angle), center.Y - radius * Math.Cos(angle));
-        var geometry = new StreamGeometry();
-        using (var ctx = geometry.Open())
-        {
-            ctx.BeginFigure(start, false, false);
-            ctx.ArcTo(end, new Size(radius, radius), 0, progress > 0.5, SweepDirection.Clockwise, true, false);
-        }
-        geometry.Freeze();
-        dc.DrawGeometry(null, pen, geometry);
-    }
-
-    private void Highlight(DrawingContext dc, Rect area, bool pressed)
-    {
-        var r = new Rect(area.X, 4, area.Width, Math.Max(0, ActualHeight - 8));
-        dc.DrawRoundedRectangle(pressed ? Palette.Pressed : Palette.Hover, null, r, 4, 4);
-    }
-
-    private static void Center(DrawingContext dc, FormattedText text, Rect area) =>
-        dc.DrawText(text, new Point(area.Left + (area.Width - text.Width) / 2, area.Top + (area.Height - text.Height) / 2));
-
-    private static FormattedText Text(string text, Typeface face, double size, Brush brush, double ppd, double maxWidth = 0)
-    {
-        var ft = new FormattedText(text, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, face, size, brush, ppd);
-        if (maxWidth > 0)
-        {
-            ft.MaxTextWidth = maxWidth;
-            ft.MaxLineCount = 1;
-            ft.Trimming = TextTrimming.CharacterEllipsis;
-        }
-        return ft;
+        StripDraw.Bar(dc, Palette, layout.Text, ActualHeight, s.Phase == PomodoroPhase.Idle ? 0 : s.Progress, accent);
     }
 }

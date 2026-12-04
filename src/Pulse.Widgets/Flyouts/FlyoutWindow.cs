@@ -30,6 +30,8 @@ public abstract partial class FlyoutWindow : Window
     private bool _backdrop;
     private bool _closing;
     private bool _updating;
+    private RectPx _anchor;
+    private TaskbarEdge _edge;
 
     protected FlyoutWindow(string name, string title, double width)
     {
@@ -91,6 +93,8 @@ public abstract partial class FlyoutWindow : Window
 
     public void ShowAt(RectPx anchor, TaskbarEdge edge)
     {
+        _anchor = anchor;
+        _edge = edge;
         var area = MonitorAreas.FromRect(anchor);
         var hwnd = new WindowInteropHelper(this).EnsureHandle();
 
@@ -99,19 +103,34 @@ public abstract partial class FlyoutWindow : Window
         BeforeShow();
 
         // ...then size to content and place it in physical pixels.
+        var rect = Fit(hwnd, area);
+
+        Show();
+        Activate();
+        Log.Info($"{_name} flyout opened at {rect} on {area.Name} ({area.Dpi} dpi), active={IsActive}");
+    }
+
+    /// <summary>The content changed its height (a section opened or closed): size and place the open flyout again.</summary>
+    protected void Refit()
+    {
+        if (!IsVisible || _closing) return;
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd == 0) return;
+        Fit(hwnd, MonitorAreas.FromRect(_anchor));
+    }
+
+    private RectPx Fit(nint hwnd, MonitorAreas.MonitorArea area)
+    {
         var content = (FrameworkElement)Content;
         content.Measure(new Size(_width, double.PositiveInfinity));
         double heightDip = Math.Ceiling(content.DesiredSize.Height);
         int widthPx = (int)Math.Round(_width * area.Scale);
         int heightPx = (int)Math.Round(heightDip * area.Scale);
-        var rect = FlyoutPlacement.Compute(anchor, edge, area.WorkArea, widthPx, heightPx, (int)Math.Round(12 * area.Scale));
+        var rect = FlyoutPlacement.Compute(_anchor, _edge, area.WorkArea, widthPx, heightPx, (int)Math.Round(12 * area.Scale));
         Width = rect.Width / area.Scale;
         Height = rect.Height / area.Scale;
         SetWindowPos(hwnd, HWND_TOPMOST, rect.Left, rect.Top, rect.Width, rect.Height, SWP_NOACTIVATE);
-
-        Show();
-        Activate();
-        Log.Info($"{_name} flyout opened at {rect} on {area.Name} ({area.Dpi} dpi), active={IsActive}");
+        return rect;
     }
 
     /// <summary>Dismiss the flyout. Closing is deferred: this may run inside Deactivated.</summary>

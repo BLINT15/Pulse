@@ -33,15 +33,18 @@ public static class WidgetIds
     public const string Pomodoro = "pomodoro";
     public const string Clipboard = "clipboard";
     public const string Tools = "tools";
+    public const string Timer = "timer";
+    public const string Countdown = "countdown";
 
-    public static IReadOnlyList<string> All { get; } = [System, Media, Audio, Pomodoro, Clipboard, Tools];
+    public static IReadOnlyList<string> All { get; } = [System, Media, Audio, Pomodoro, Timer, Countdown, Clipboard, Tools];
 
     /// <summary>
     /// The order of the widgets before anyone changes it, left to right within each side. It matches
     /// the layout of the versions before the order could be set: media then Pomodoro on the left,
-    /// the toolbar then the clipboard beside Start, audio, system, clipboard on the right.
+    /// the toolbar then the clipboard beside Start, audio, system, clipboard on the right. The stopwatch
+    /// and the countdown came later: on the left, after the Pomodoro (an older list gets them at its end).
     /// </summary>
-    public static IReadOnlyList<string> DefaultOrder { get; } = [Media, Pomodoro, Tools, Audio, System, Clipboard];
+    public static IReadOnlyList<string> DefaultOrder { get; } = [Media, Pomodoro, Timer, Countdown, Tools, Audio, System, Clipboard];
 }
 
 /// <summary>One taskbar widget: shown or not, on which side of the taskbar icons, and how big at most.</summary>
@@ -155,6 +158,113 @@ public sealed record PomodoroSettings
     };
 }
 
+/// <summary>What the stopwatch widget shows: the stopwatch (counts up) or the timer (counts down).</summary>
+public enum TimerMode { Stopwatch, Timer }
+
+/// <summary>The stopwatch and timer: the one the widget shows, the timer's length, the sound at its end.</summary>
+public sealed record TimerSettings
+{
+    public const int DefaultSeconds = 5 * 60;
+    public const int MaxSeconds = 24 * 3600 - 1;
+
+    public TimerMode Mode { get; init; } = TimerMode.Stopwatch;
+
+    /// <summary>The timer's length, the last one set.</summary>
+    public int Seconds { get; init; } = DefaultSeconds;
+
+    /// <summary>The notification at the end of the timer makes a sound.</summary>
+    public bool Sound { get; init; } = true;
+
+    public TimerSettings Normalized() => this with
+    {
+        Mode = Enum.IsDefined(Mode) ? Mode : TimerMode.Stopwatch,
+        Seconds = Seconds <= 0 ? DefaultSeconds : Math.Min(Seconds, MaxSeconds),
+    };
+}
+
+/// <summary>
+/// How the date countdown reads on the taskbar: days and h:mm:ss, days hours minutes, or days only.
+/// Within the last day every format counts h:mm:ss.
+/// </summary>
+public enum CountdownFormat { Seconds, Minutes, Days }
+
+/// <summary>One date to count down to.</summary>
+public sealed record CountdownDate
+{
+    /// <summary>Stable key (the taskbar's choice refers to it); made up when missing.</summary>
+    public string Id { get; init; } = "";
+
+    /// <summary>Optional; without a name the date stands in for it.</summary>
+    public string Name { get; init; } = "";
+
+    /// <summary>Local date and time, to the minute.</summary>
+    public DateTime Date { get; init; }
+
+    /// <summary>Comes back every year (a birthday): once reached, it counts to the next year's date.</summary>
+    public bool Yearly { get; init; }
+
+    public static string NewId() => Guid.NewGuid().ToString("N")[..8];
+}
+
+/// <summary>The date countdown: the dates, the one on the taskbar, its format, the notification.</summary>
+public sealed record CountdownSettings
+{
+    public const int MaxDates = 20;
+    public const int MaxNameLength = 40;
+
+    public CountdownDate[] Dates { get; init; } = [];
+
+    /// <summary>Id of the event the taskbar shows; null (or a deleted one): the nearest upcoming.</summary>
+    public string? Shown { get; init; }
+
+    public CountdownFormat Format { get; init; } = CountdownFormat.Minutes;
+
+    /// <summary>A notification when a date is reached.</summary>
+    public bool Notify { get; init; } = true;
+
+    public bool Sound { get; init; } = true;
+
+    /// <summary>
+    /// Entries that have a date, at most <see cref="MaxDates"/>, unique ids, trimmed names, local dates to the
+    /// minute; the shown id only if it exists. A list that is fine already is kept as is (same array).
+    /// </summary>
+    public CountdownSettings Normalized()
+    {
+        var events = NormalizeDates(Dates);
+        string? shown = Shown is not null && events.Any(e => e.Id == Shown) ? Shown : null;
+        return this with
+        {
+            Dates = events,
+            Shown = shown,
+            Format = Enum.IsDefined(Format) ? Format : CountdownFormat.Minutes,
+        };
+    }
+
+    private static CountdownDate[] NormalizeDates(CountdownDate[]? events)
+    {
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        var result = new List<CountdownDate>();
+        foreach (var e in events ?? [])
+        {
+            if (e is null || e.Date == default || result.Count >= MaxDates) continue;
+            var d = e.Date.Kind == DateTimeKind.Utc ? e.Date.ToLocalTime() : e.Date;
+            if (d.Year < 1800 || d.Year > 9000) continue;
+            string id = e.Id?.Trim() ?? "";
+            if (id.Length == 0 || !ids.Add(id))
+            {
+                do id = CountdownDate.NewId(); while (!ids.Add(id));
+            }
+            string name = (e.Name ?? "").Trim();
+            if (name.Length > MaxNameLength) name = name[..MaxNameLength].TrimEnd();
+            var date = new DateTime(d.Year, d.Month, d.Day, d.Hour, d.Minute, 0, DateTimeKind.Unspecified);
+            result.Add(e.Id == id && e.Name == name && e.Date == date && e.Date.Kind == DateTimeKind.Unspecified
+                ? e : e with { Id = id, Name = name, Date = date });
+        }
+        bool same = events is not null && events.Length == result.Count && events.Zip(result).All(p => ReferenceEquals(p.First, p.Second));
+        return same ? events! : [.. result];
+    }
+}
+
 /// <summary>Frame rate of the app in front (a game), on the system widget and panel.</summary>
 public sealed record FpsSettings
 {
@@ -211,6 +321,12 @@ public sealed record PulseSettings
     public WidgetSettings MediaWidget { get; init; } = new() { Side = WidgetSide.Left };
     public WidgetSettings AudioWidget { get; init; } = new() { Side = WidgetSide.Right };
     public WidgetSettings PomodoroWidget { get; init; } = new() { Side = WidgetSide.Left };
+
+    /// <summary>Stopwatch and timer.</summary>
+    public WidgetSettings TimerWidget { get; init; } = new() { Side = WidgetSide.Left };
+
+    /// <summary>The date countdown; on the taskbar only once there is a date (see <see cref="ShowsWidget"/>).</summary>
+    public WidgetSettings CountdownWidget { get; init; } = new() { Side = WidgetSide.Left };
 
     /// <summary>Off until the user turns it on: the history keeps whatever is copied (in memory).</summary>
     public WidgetSettings ClipboardWidget { get; init; } = new() { Side = WidgetSide.Right, Enabled = false };
@@ -275,6 +391,10 @@ public sealed record PulseSettings
 
     public PomodoroSettings Pomodoro { get; init; } = new();
 
+    public TimerSettings Timer { get; init; } = new();
+
+    public CountdownSettings Countdown { get; init; } = new();
+
     public ClipboardSettings Clipboard { get; init; } = new();
 
     public FpsSettings Fps { get; init; } = new();
@@ -298,6 +418,8 @@ public sealed record PulseSettings
         WidgetIds.Media => MediaWidget,
         WidgetIds.Audio => AudioWidget,
         WidgetIds.Pomodoro => PomodoroWidget,
+        WidgetIds.Timer => TimerWidget,
+        WidgetIds.Countdown => CountdownWidget,
         WidgetIds.Clipboard => ClipboardWidget,
         WidgetIds.Tools => ToolsWidget,
         _ => throw new ArgumentOutOfRangeException(nameof(widgetId), widgetId, "unknown widget"),
@@ -321,12 +443,16 @@ public sealed record PulseSettings
         MediaWidget = NormalizeWidget(MediaWidget, WidgetSide.Left),
         AudioWidget = NormalizeWidget(AudioWidget, WidgetSide.Right),
         PomodoroWidget = NormalizeWidget(PomodoroWidget, WidgetSide.Left),
+        TimerWidget = NormalizeWidget(TimerWidget, WidgetSide.Left),
+        CountdownWidget = NormalizeWidget(CountdownWidget, WidgetSide.Left),
         ClipboardWidget = NormalizeWidget(ClipboardWidget, WidgetSide.Right, enabled: false),
         ToolsWidget = NormalizeWidget(ToolsWidget, WidgetSide.BesideStart),
         YouTube = (YouTube ?? new()).Normalized(),
         Updates = Updates ?? new(),
         Alerts = (Alerts ?? new()).Normalized(),
         Pomodoro = (Pomodoro ?? new()).Normalized(),
+        Timer = (Timer ?? new()).Normalized(),
+        Countdown = (Countdown ?? new()).Normalized(),
         Clipboard = (Clipboard ?? new()).Normalized(),
         Fps = Fps ?? new(),
         WidgetOrder = NormalizeOrder(WidgetOrder),
@@ -341,13 +467,20 @@ public sealed record PulseSettings
     }
 
     /// <summary>
-    /// The enabled widgets of one side, left to right (the order the taskbar shows them in).
+    /// The widget is on the taskbars (where a monitor does not leave it out): it is enabled, and the
+    /// countdown also needs a date to count down to.
     /// </summary>
-    public IReadOnlyList<string> WidgetsOn(WidgetSide side) =>
-        WidgetIds.All.Where(id => Widget(id) is { Enabled: true } w && w.Side == side).OrderBy(OrderOf).ToList();
+    public bool ShowsWidget(string widgetId) =>
+        Widget(widgetId).Enabled && (widgetId != WidgetIds.Countdown || Countdown.Dates.Length > 0);
 
     /// <summary>
-    /// Moves a widget one place left (-1) or right (+1) among the enabled widgets of its side; at
+    /// The widgets of one side the taskbar shows, left to right (see <see cref="ShowsWidget"/>).
+    /// </summary>
+    public IReadOnlyList<string> WidgetsOn(WidgetSide side) =>
+        WidgetIds.All.Where(id => ShowsWidget(id) && Widget(id).Side == side).OrderBy(OrderOf).ToList();
+
+    /// <summary>
+    /// Moves a widget one place left (-1) or right (+1) among the shown widgets of its side; at
     /// the end of the side nothing changes. The widgets elsewhere keep their positions.
     /// </summary>
     public PulseSettings MoveWidget(string widgetId, int direction)
@@ -369,6 +502,10 @@ public sealed record PulseSettings
         MediaWidget != other.MediaWidget ||
         AudioWidget != other.AudioWidget ||
         PomodoroWidget != other.PomodoroWidget ||
+        TimerWidget != other.TimerWidget ||
+        CountdownWidget != other.CountdownWidget ||
+        Countdown.Format != other.Countdown.Format ||
+        Countdown.Dates.Length > 0 != other.Countdown.Dates.Length > 0 ||
         ClipboardWidget != other.ClipboardWidget ||
         ToolsWidget != other.ToolsWidget ||
         !SameMonitors(Monitors, other.Monitors) ||

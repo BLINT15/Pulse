@@ -4,12 +4,15 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Pulse.App.Services;
 using Pulse.Core;
+using Pulse.Core.Dates;
 using Pulse.Core.Input;
 using Pulse.Core.Settings;
+using Pulse.Core.Timers;
 using Pulse.Media.Audio;
 using Pulse.Taskbar;
 
@@ -42,7 +45,9 @@ internal sealed class SettingsWindow : Window
 
     public const int AlertsPage = 5;
     public const int PomodoroPage = 6;
-    public const int ClipboardPage = 7;
+    public const int TimerPage = 7;
+    public const int CountdownPage = 8;
+    public const int ClipboardPage = 9;
 
     private readonly SettingsServices _services;
     private readonly ListBox _nav = new();
@@ -73,6 +78,8 @@ internal sealed class SettingsWindow : Window
             ("\uE767", "Hang", BuildAudio),
             ("\uEA8F", "Riasztások", BuildAlerts),
             ("\uE916", "Pomodoro", BuildPomodoro),
+            ("\uE121", "Időzítő", BuildTimer),
+            ("\uEC92", "Visszaszámláló", BuildCountdown),
             ("\uE77F", "Vágólap", BuildClipboard),
             ("\uE946", "Névjegy és napló", BuildAbout),
         ];
@@ -266,7 +273,8 @@ internal sealed class SettingsWindow : Window
         var panel = new StackPanel();
         panel.Children.Add(Note("A „bal oldal” a tálca bal szélére, „a Start mellett” közvetlenül a Start gomb elé (az ikonokkal együtt mozog), " +
                                 "a „jobb oldal” az ikonok mögé, a tálcasarok mellé kerül. " +
-                                "Ha szűkös a hely, előbb a hang-, aztán a Pomodoro-, majd a rendszerwidget megy kisebbre; a vágólap és az eszköztár ikonja, valamint a médiawidget marad legtovább."));
+                                "Ha szűkös a hely, előbb a hang-, az időzítő-, aztán a Pomodoro-, majd a rendszerwidget megy kisebbre; a vágólap és az eszköztár ikonja, " +
+                                "a visszaszámláló és a médiawidget marad legtovább."));
 
         panel.Children.Add(WidgetCard("\uE9D9", "Rendszer", "Processzor, videókártya, memória és hálózat.",
             s => s.SystemWidget, (s, w) => s with { SystemWidget = w }));
@@ -276,6 +284,11 @@ internal sealed class SettingsWindow : Window
             s => s.AudioWidget, (s, w) => s with { AudioWidget = w }));
         panel.Children.Add(WidgetCard("\uE916", "Pomodoro", "Fókusz- és szünetidőzítő; részletek a Pomodoro oldalon.",
             s => s.PomodoroWidget, (s, w) => s with { PomodoroWidget = w }));
+        panel.Children.Add(WidgetCard("\uE121", "Időzítő", "Stopper és időzítő; részletek az Időzítő oldalon.",
+            s => s.TimerWidget, (s, w) => s with { TimerWidget = w }));
+        panel.Children.Add(WidgetCard("\uEC92", "Visszaszámláló",
+            "Visszaszámlálás egy dátumig; a dátumokat a Visszaszámláló oldalon adod meg. Az első dátum után jelenik meg.",
+            s => s.CountdownWidget, (s, w) => s with { CountdownWidget = w }));
         panel.Children.Add(WidgetCard("\uE77F", "Vágólap", "A legutóbb kimásolt szövegek egy kattintásra. Kikapcsolva a Pulse nem figyeli a vágólapot.",
             s => s.ClipboardWidget, (s, w) => s with { ClipboardWidget = w }));
         panel.Children.Add(WidgetCard("\uE90F", "Eszközök", "Kis eszközök egy kattintásra; elsőként a YouTube-letöltő (videó vagy MP3).",
@@ -453,6 +466,196 @@ internal sealed class SettingsWindow : Window
         return panel;
     }
 
+    private UIElement BuildTimer()
+    {
+        var panel = new StackPanel();
+        var t = Current.Timer;
+        panel.Children.Add(Note("A tálcán a lejátszás gomb indítja és állítja meg a stoppert vagy az időzítőt, a widget többi része a panelt nyitja. " +
+                                "A panelen váltasz a kettő között; ott vannak a körök és a gyors időzítők, és bármilyen időt beírhatsz."));
+
+        panel.Children.Add(Card("\uE121", "A tálcán", "Ez látszik, amíg egyik sem fut. Ha a másik fut vagy meg van állítva, az látszik.",
+            Choice([(TimerMode.Stopwatch, "Stopper"), (TimerMode.Timer, "Időzítő")], t.Mode,
+                v => Change(s => s with { Timer = s.Timer with { Mode = v } }))));
+
+        int[] presets = [60, 120, 180, 300, 600, 900, 1200, 1500, 1800, 2700, 3600, 5400, 7200];
+        int[] lengths = presets.Contains(t.Seconds) ? presets : [.. presets, t.Seconds];
+        panel.Children.Add(Card("\uE916", "Az időzítő hossza", "A panel gyorsgombjai és a beírt idő is ezt állítják át.",
+            Choice(lengths.Order().Select(v => (v, TimeText.Length(TimeSpan.FromSeconds(v)))).ToList(), t.Seconds,
+                v => Change(s => s with { Timer = s.Timer with { Seconds = v } }))));
+        panel.Children.Add(Card("\uE767", "Hang az értesítésnél", "A Windows értesítési hangja szól, amikor lejár az időzítő.",
+            Switch(t.Sound, on => Change(s => s with { Timer = s.Timer with { Sound = on } }))));
+        return panel;
+    }
+
+    /// <summary>The date just added: its name box gets the focus when the page is built again.</summary>
+    private string? _newDateId;
+
+    private UIElement BuildCountdown()
+    {
+        var panel = new StackPanel();
+        var c = Current.Countdown;
+        panel.Children.Add(Note("Add meg a dátumokat, amelyekhez a Pulse visszaszámol. A tálcán egy látszik: a legközelebbi, vagy amelyiket kiválasztod " +
+                                "(itt, vagy a panelen rákattintva). Amikor egy dátum elérkezik, értesítés jön; utána azt mutatja, mennyi ideje volt."));
+        if (!Current.CountdownWidget.Enabled)
+            panel.Children.Add(Note("A visszaszámláló widget most ki van kapcsolva; a Tálca-widgetek oldalon kapcsolhatod be.", critical: true));
+
+        panel.Children.Add(Group("Dátumok"));
+        foreach (var item in CountdownMath.Items(c.Dates, DateTime.UtcNow, TimeZoneInfo.Local))
+            panel.Children.Add(DateCard(item.Event));
+        var add = Button("Új dátum", () =>
+        {
+            var date = new CountdownDate { Id = CountdownDate.NewId(), Date = DateTime.Today.AddDays(7) };
+            _newDateId = date.Id;
+            Change(s => s with { Countdown = s.Countdown with { Dates = [.. s.Countdown.Dates, date] } });
+            ShowPage(keepScroll: true);
+        });
+        add.HorizontalAlignment = HorizontalAlignment.Left;
+        add.Margin = new Thickness(0, 4, 0, 0);
+        add.IsEnabled = c.Dates.Length < CountdownSettings.MaxDates;
+        if (!add.IsEnabled) add.ToolTip = $"Legfeljebb {CountdownSettings.MaxDates} dátum lehet.";
+        panel.Children.Add(add);
+
+        panel.Children.Add(Group("Megjelenés"));
+        var format = Choice(
+            [
+                (CountdownFormat.Seconds, "Nap + óra:perc:mp (27 nap 07:49:12)"),
+                (CountdownFormat.Minutes, "Nap, óra, perc (27 nap 7 ó 49 p)"),
+                (CountdownFormat.Days, "Csak napok (27 nap)"),
+            ], c.Format, v => Change(s => s with { Countdown = s.Countdown with { Format = v } }));
+        format.MinWidth = 250;
+        panel.Children.Add(Card("\uEC92", "Kijelzés a tálcán", "Az utolsó napon mindegyik óra:perc:másodpercet mutat. A panel mindig másodpercre pontos.", format));
+
+        panel.Children.Add(Group("Jelzés"));
+        var sound = Switch(c.Sound, on => Change(s => s with { Countdown = s.Countdown with { Sound = on } }));
+        sound.IsEnabled = c.Notify;
+        panel.Children.Add(Card("\uEA8F", "Értesítés, amikor elérkezik", "Az évente ismétlődő dátumoknál minden évben.",
+            Switch(c.Notify, on =>
+            {
+                Change(s => s with { Countdown = s.Countdown with { Notify = on } });
+                sound.IsEnabled = on;
+            })));
+        panel.Children.Add(Card("\uE767", "Hang az értesítésnél", null, sound));
+        return panel;
+    }
+
+    /// <summary>
+    /// One date, edited in place: name, day, time, every year, on the taskbar, delete. A text field
+    /// applies when it is left (or on Enter); the line below follows at once.
+    /// </summary>
+    private Border DateCard(CountdownDate date)
+    {
+        string id = date.Id;
+        CountdownDate? Find() => Current.Countdown.Dates.FirstOrDefault(d => d.Id == id);
+        void Update(Func<CountdownDate, CountdownDate> change) => Change(s => s with
+        {
+            Countdown = s.Countdown with { Dates = s.Countdown.Dates.Select(d => d.Id == id ? change(d) : d).ToArray() },
+        });
+
+        var status = Secondary("");
+        status.Margin = new Thickness(0, 6, 0, 0);
+        void Refresh()
+        {
+            if (Find() is not { } d) return;
+            var item = CountdownMath.Items([d], DateTime.UtcNow, TimeZoneInfo.Local)[0];
+            string span = CountdownText.Long(item.Remaining, CountdownFormat.Minutes);
+            status.Text = item.Passed
+                ? $"Elmúlt: {CountdownText.Date(item.Target)}, {span} telt el azóta"
+                : $"Még {span} · {CountdownText.Date(item.Target)}";
+        }
+
+        var name = new TextBox { Text = date.Name, MaxLength = CountdownSettings.MaxNameLength, ToolTip = "A neve, pl. Szilveszter (nem kötelező)" };
+        void CommitName()
+        {
+            string text = name.Text.Trim();
+            if (Find() is { } d && d.Name != text) Update(x => x with { Name = text });
+            Refresh();
+        }
+        name.LostKeyboardFocus += (_, _) => CommitName();
+        name.KeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Enter) return;
+            e.Handled = true;
+            CommitName();
+        };
+        if (id == _newDateId)
+        {
+            _newDateId = null;
+            name.Loaded += (_, _) => name.Focus();
+        }
+
+        var day = new DatePicker
+        {
+            SelectedDate = date.Date.Date,
+            Width = 180,
+            FirstDayOfWeek = DayOfWeek.Monday,
+            Language = XmlLanguage.GetLanguage("hu-HU"),
+            Margin = new Thickness(0, 0, 8, 4),
+            ToolTip = "A nap",
+        };
+        day.SelectedDateChanged += (_, _) =>
+        {
+            if (day.SelectedDate is not { } picked || Find() is not { } d || d.Date.Date == picked.Date) return;
+            Update(x => x with { Date = picked.Date + x.Date.TimeOfDay });
+            Refresh();
+        };
+
+        var time = new TextBox { Text = CountdownText.Time(date.Date), Width = 76, Margin = new Thickness(0, 0, 12, 4), ToolTip = "Időpont, pl. 18:30" };
+        void CommitTime()
+        {
+            if (Find() is not { } d) return;
+            if (CountdownText.ParseTime(time.Text) is { } t && d.Date.TimeOfDay != t) Update(x => x with { Date = x.Date.Date + t });
+            time.Text = CountdownText.Time(Find()?.Date ?? d.Date); // a time that is not one goes back
+            Refresh();
+        }
+        time.LostKeyboardFocus += (_, _) => CommitTime();
+        time.KeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Enter) return;
+            e.Handled = true;
+            CommitTime();
+        };
+
+        var yearly = Check("Évente", date.Yearly, on =>
+        {
+            Update(x => x with { Yearly = on });
+            Refresh();
+        });
+        yearly.VerticalAlignment = VerticalAlignment.Center;
+        yearly.Margin = new Thickness(0, 0, 16, 4);
+        yearly.ToolTip = "Minden évben ugyanezen a napon (születésnap, évforduló)";
+        var shown = Check("Ez látsszon a tálcán", Current.Countdown.Shown == id, on =>
+        {
+            Change(s => s with { Countdown = s.Countdown with { Shown = on ? id : null } });
+            ShowPage(keepScroll: true); // only one can be chosen
+        });
+        shown.VerticalAlignment = VerticalAlignment.Center;
+        shown.Margin = new Thickness(0, 0, 0, 4);
+        shown.ToolTip = "Kikapcsolva a legközelebbi dátum látszik";
+
+        var delete = Button("Törlés", () =>
+        {
+            Change(s => s with { Countdown = s.Countdown with { Dates = s.Countdown.Dates.Where(d => d.Id != id).ToArray() } });
+            ShowPage(keepScroll: true);
+        });
+        delete.Margin = new Thickness(8, 0, 0, 0);
+        DockPanel.SetDock(delete, Dock.Right);
+
+        var top = new DockPanel();
+        top.Children.Add(delete);
+        top.Children.Add(name);
+        var fields = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
+        fields.Children.Add(day);
+        fields.Children.Add(time);
+        fields.Children.Add(yearly);
+        fields.Children.Add(shown);
+        var content = new StackPanel();
+        content.Children.Add(top);
+        content.Children.Add(fields);
+        content.Children.Add(status);
+        Refresh();
+        return Shell("\uE787", content);
+    }
+
     private UIElement BuildClipboard()
     {
         var panel = new StackPanel();
@@ -575,6 +778,8 @@ internal sealed class SettingsWindow : Window
         WidgetIds.Media => ("\uE8D6", "Média"),
         WidgetIds.Audio => ("\uE767", "Hang"),
         WidgetIds.Pomodoro => ("\uE916", "Pomodoro"),
+        WidgetIds.Timer => ("\uE121", "Időzítő"),
+        WidgetIds.Countdown => ("\uEC92", "Visszaszámláló"),
         WidgetIds.Clipboard => ("\uE77F", "Vágólap"),
         WidgetIds.Tools => ("\uE90F", "Eszközök"),
         _ => ("\uE75B", id),
@@ -749,7 +954,8 @@ internal sealed class SettingsWindow : Window
         foreach (var (id, label) in new[]
                  {
                      (WidgetIds.System, "Rendszer"), (WidgetIds.Media, "Média"), (WidgetIds.Audio, "Hang"),
-                     (WidgetIds.Pomodoro, "Pomodoro"), (WidgetIds.Clipboard, "Vágólap"), (WidgetIds.Tools, "Eszközök"),
+                     (WidgetIds.Pomodoro, "Pomodoro"), (WidgetIds.Timer, "Időzítő"), (WidgetIds.Countdown, "Visszaszámláló"),
+                     (WidgetIds.Clipboard, "Vágólap"), (WidgetIds.Tools, "Eszközök"),
                  })
         {
             bool globallyOn = Current.Widget(id).Enabled;
@@ -822,6 +1028,33 @@ internal sealed class SettingsWindow : Window
             Padding = new Thickness(18, 14, 18, 14),
             Margin = new Thickness(0, 0, 0, 4),
             MinHeight = 68,
+            Child = grid,
+        };
+        card.SetResourceReference(Border.BackgroundProperty, "CardBackgroundFillColorDefaultBrush");
+        card.SetResourceReference(Border.BorderBrushProperty, "CardStrokeColorDefaultBrush");
+        return card;
+    }
+
+    /// <summary>The card's frame and icon around any content (for rows that need more than a title and a control).</summary>
+    private static Border Shell(string glyph, UIElement content)
+    {
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition());
+        var icon = new TextBlock
+        {
+            Text = glyph, FontFamily = new FontFamily(IconFont), FontSize = 20,
+            Margin = new Thickness(0, 4, 18, 0), VerticalAlignment = VerticalAlignment.Top,
+        };
+        grid.Children.Add(icon);
+        Grid.SetColumn(content, 1);
+        grid.Children.Add(content);
+        var card = new Border
+        {
+            CornerRadius = new CornerRadius(6),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(18, 14, 18, 14),
+            Margin = new Thickness(0, 0, 0, 4),
             Child = grid,
         };
         card.SetResourceReference(Border.BackgroundProperty, "CardBackgroundFillColorDefaultBrush");

@@ -214,7 +214,8 @@ public sealed class SettingsTests : IDisposable
     {
         var s = PulseSettings.Default with { ClipboardWidget = PulseSettings.Default.ClipboardWidget with { Enabled = true } };
 
-        Assert.Equal([WidgetIds.Media, WidgetIds.Pomodoro], s.WidgetsOn(WidgetSide.Left));
+        // The stopwatch joins the left side after the Pomodoro; the countdown too, once it has a date.
+        Assert.Equal([WidgetIds.Media, WidgetIds.Pomodoro, WidgetIds.Timer], s.WidgetsOn(WidgetSide.Left));
         Assert.Equal([WidgetIds.Tools], s.WidgetsOn(WidgetSide.BesideStart));
         Assert.Equal([WidgetIds.Audio, WidgetIds.System, WidgetIds.Clipboard], s.WidgetsOn(WidgetSide.Right));
         Assert.True(s.WidgetSeparators);
@@ -229,21 +230,23 @@ public sealed class SettingsTests : IDisposable
 
         var moved = s.MoveWidget(WidgetIds.Pomodoro, -1);
 
-        Assert.Equal([WidgetIds.Pomodoro, WidgetIds.Media], moved.WidgetsOn(WidgetSide.Left));
+        Assert.Equal([WidgetIds.Pomodoro, WidgetIds.Media, WidgetIds.Timer], moved.WidgetsOn(WidgetSide.Left));
         Assert.Equal([WidgetIds.Audio, WidgetIds.System], moved.WidgetsOn(WidgetSide.Right)); // the other sides stay
         Assert.Same(moved, moved.MoveWidget(WidgetIds.Pomodoro, -1)); // already first
-        Assert.Same(moved, moved.MoveWidget(WidgetIds.Media, +1));    // already last
+        Assert.Same(moved, moved.MoveWidget(WidgetIds.Timer, +1));    // already last
         Assert.True(moved.AffectsTaskbar(s));
-        Assert.Equal([WidgetIds.Media, WidgetIds.Pomodoro], moved.MoveWidget(WidgetIds.Media, -1).WidgetsOn(WidgetSide.Left));
+        Assert.Equal([WidgetIds.Media, WidgetIds.Pomodoro, WidgetIds.Timer], moved.MoveWidget(WidgetIds.Media, -1).WidgetsOn(WidgetSide.Left));
     }
 
     [Fact]
     public void Moving_skips_widgets_that_are_off_or_on_another_side()
     {
-        // The toolbar joins the left side; the Pomodoro between them in the order is off.
+        // The toolbar joins the left side; the Pomodoro and the stopwatch between them in the order
+        // are off, and the countdown has no date yet.
         var s = PulseSettings.Default with
         {
             PomodoroWidget = PulseSettings.Default.PomodoroWidget with { Enabled = false },
+            TimerWidget = PulseSettings.Default.TimerWidget with { Enabled = false },
             ToolsWidget = PulseSettings.Default.ToolsWidget with { Side = WidgetSide.Left },
         };
         Assert.Equal([WidgetIds.Media, WidgetIds.Tools], s.WidgetsOn(WidgetSide.Left));
@@ -258,8 +261,8 @@ public sealed class SettingsTests : IDisposable
     public void A_hand_edited_order_is_repaired()
     {
         var s = SettingsStore.Deserialize("""{ "widgetOrder": ["SYSTEM", "clock", "media", "system"] }""");
-        Assert.Equal([WidgetIds.System, WidgetIds.Media, WidgetIds.Pomodoro, WidgetIds.Tools, WidgetIds.Audio, WidgetIds.Clipboard],
-            s.WidgetOrder);
+        Assert.Equal([WidgetIds.System, WidgetIds.Media, WidgetIds.Pomodoro, WidgetIds.Timer, WidgetIds.Countdown, WidgetIds.Tools,
+                      WidgetIds.Audio, WidgetIds.Clipboard], s.WidgetOrder);
 
         Assert.Equal(WidgetIds.DefaultOrder, SettingsStore.Deserialize("""{ "widgetOrder": null }""").WidgetOrder);
         // An older file has no order: the default one.
@@ -298,6 +301,61 @@ public sealed class SettingsTests : IDisposable
         Assert.True(a.AffectsTaskbar(a with { IconStyle = IconStyle.Accent }));
         Assert.True(a.AffectsTaskbar(a with { MediaButtons = false }));
         Assert.False(a.AffectsTaskbar(a with { WidgetOrder = [.. WidgetIds.DefaultOrder] })); // same order, new array
+    }
+
+    [Fact]
+    public void An_older_order_gets_the_new_widgets_at_its_end()
+    {
+        var s = SettingsStore.Deserialize("""{ "widgetOrder": ["media", "pomodoro", "tools", "audio", "system", "clipboard"] }""");
+
+        Assert.Equal([WidgetIds.Media, WidgetIds.Pomodoro, WidgetIds.Tools, WidgetIds.Audio, WidgetIds.System, WidgetIds.Clipboard,
+                      WidgetIds.Timer, WidgetIds.Countdown], s.WidgetOrder);
+        Assert.Equal([WidgetIds.Media, WidgetIds.Pomodoro, WidgetIds.Timer], s.WidgetsOn(WidgetSide.Left));
+    }
+
+    [Fact]
+    public void The_countdown_is_on_the_taskbar_once_it_has_a_date()
+    {
+        var none = PulseSettings.Default;
+        var one = none with { Countdown = none.Countdown with { Dates = [new() { Id = "x", Date = new DateTime(2026, 12, 31) }] } };
+
+        Assert.False(none.ShowsWidget(WidgetIds.Countdown));
+        Assert.True(one.ShowsWidget(WidgetIds.Countdown));
+        Assert.Contains(WidgetIds.Countdown, one.WidgetsOn(WidgetSide.Left));
+        Assert.True(one.AffectsTaskbar(none));
+        // Another date, a new name or a new choice only redraws it; a new format changes its width.
+        var two = one with { Countdown = one.Countdown with { Dates = [.. one.Countdown.Dates, new() { Id = "y", Date = new DateTime(2027, 1, 1) }], Shown = "y" } };
+        Assert.False(two.AffectsTaskbar(one));
+        Assert.True(one.AffectsTaskbar(one with { Countdown = one.Countdown with { Format = CountdownFormat.Seconds } }));
+        Assert.False(one.AffectsTaskbar(one with { Timer = new TimerSettings { Mode = TimerMode.Timer, Seconds = 60 } }));
+    }
+
+    [Fact]
+    public void Timer_and_countdown_settings_are_saved()
+    {
+        var store = new SettingsStore(FilePath);
+        store.Update(s => s with
+        {
+            Timer = new TimerSettings { Mode = TimerMode.Timer, Seconds = 450, Sound = false },
+            Countdown = new CountdownSettings
+            {
+                Dates = [new() { Id = "nye", Name = "Szilveszter", Date = new DateTime(2026, 12, 31, 0, 0, 0), Yearly = true }],
+                Shown = "nye",
+                Format = CountdownFormat.Seconds,
+            },
+        });
+
+        string json = File.ReadAllText(FilePath);
+        Assert.Contains("\"mode\": \"timer\"", json);
+        Assert.Contains("\"date\": \"2026-12-31T00:00:00\"", json);
+        Assert.Contains("\"format\": \"seconds\"", json);
+
+        var reloaded = new SettingsStore(FilePath).Current;
+        Assert.Equal(new TimerSettings { Mode = TimerMode.Timer, Seconds = 450, Sound = false }, reloaded.Timer);
+        var date = Assert.Single(reloaded.Countdown.Dates);
+        Assert.Equal(("nye", "Szilveszter", new DateTime(2026, 12, 31), true), (date.Id, date.Name, date.Date, date.Yearly));
+        Assert.Equal("nye", reloaded.Countdown.Shown);
+        Assert.Equal(CountdownFormat.Seconds, reloaded.Countdown.Format);
     }
 }
 

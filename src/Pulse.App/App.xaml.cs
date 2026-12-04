@@ -8,9 +8,11 @@ using Pulse.App.Tools;
 using Pulse.App.Widgets;
 using Pulse.Core;
 using Pulse.Core.Clipboard;
+using Pulse.Core.Dates;
 using Pulse.Core.Input;
 using Pulse.Core.Pomodoro;
 using Pulse.Core.Settings;
+using Pulse.Core.Timers;
 using Pulse.Core.Tools.YouTube;
 using Pulse.Media;
 using Pulse.Media.Audio;
@@ -23,12 +25,14 @@ using Pulse.Taskbar.Hosting;
 using Pulse.Taskbar.Layout;
 using Pulse.Widgets.Audio;
 using Pulse.Widgets.Clipboard;
+using Pulse.Widgets.Dates;
 using Pulse.Widgets.Flyouts;
 using Pulse.Widgets.Media;
 using Pulse.Widgets.Osd;
 using Pulse.Widgets.Pomodoro;
 using Pulse.Widgets.Taskbar;
 using Pulse.Widgets.Theme;
+using Pulse.Widgets.Timers;
 using Pulse.Widgets.Tools;
 
 namespace Pulse.App;
@@ -55,11 +59,15 @@ public partial class App : Application
     private FlyoutController<MediaFlyout>? _mediaFlyouts;
     private FlyoutController<AudioFlyout>? _audioFlyouts;
     private FlyoutController<PomodoroFlyout>? _pomodoroFlyouts;
+    private FlyoutController<TimerFlyout>? _timerFlyouts;
+    private FlyoutController<CountdownFlyout>? _countdownFlyouts;
     private FlyoutController<ClipboardFlyout>? _clipboardFlyouts;
     private FlyoutController<ToolsFlyout>? _toolsFlyouts;
     private YouTubeDownloader? _youTube;
     private YouTubeWindow? _youTubeWindow;
     private PomodoroService? _pomodoro;
+    private TimerService? _timers;
+    private CountdownService? _countdown;
     private ClipboardHistory? _clipboard;
     private ClipboardWatcher? _clipboardWatcher;
     private AlertService? _alerts;
@@ -138,6 +146,14 @@ public partial class App : Application
         pomodoro.PhaseEnded += t => Dispatcher.BeginInvoke(() => OnPomodoroPhaseEnded(t));
         _pomodoroFlyouts = new FlyoutController<PomodoroFlyout>(
             () => new PomodoroFlyout(pomodoro, () => settings.Current.Pomodoro, () => ShowSettings(SettingsWindow.PomodoroPage)));
+        var timers = _timers = new TimerService(s.Timer);
+        timers.Finished += t => Dispatcher.BeginInvoke(() => OnTimerFinished(t));
+        timers.Chosen += (mode, length) => Dispatcher.BeginInvoke(() => RememberTimer(mode, length));
+        _timerFlyouts = new FlyoutController<TimerFlyout>(() => new TimerFlyout(timers, () => ShowSettings(SettingsWindow.TimerPage)));
+        var countdown = _countdown = new CountdownService(s.Countdown);
+        countdown.Reached += item => Dispatcher.BeginInvoke(() => OnCountdownReached(item));
+        _countdownFlyouts = new FlyoutController<CountdownFlyout>(
+            () => new CountdownFlyout(countdown, ChooseCountdown, () => ShowSettings(SettingsWindow.CountdownPage)));
         var clipboard = _clipboard = new ClipboardHistory(s.Clipboard.MaxItems);
         _clipboardFlyouts = new FlyoutController<ClipboardFlyout>(
             () => new ClipboardFlyout(clipboard, text => _clipboardWatcher?.SetText(text) == true, () => ShowSettings(SettingsWindow.ClipboardPage)));
@@ -188,6 +204,8 @@ public partial class App : Application
             ShowMicrophone: ShowMicrophoneIndicator,
             ShowSettings: page => ShowSettings(page),
             Pomodoro: PomodoroCommand,
+            Timer: TimerCommand,
+            Countdown: CountdownCommand,
             Alerts: AlertsCommand,
             Clipboard: ClipboardCommand,
             YouTube: YouTubeCommand,
@@ -275,6 +293,12 @@ public partial class App : Application
         if (s.PomodoroWidget.Enabled && monitor.Shows(WidgetIds.Pomodoro))
             modules.Add(Placed(PomodoroWidget.Definition(_pomodoro!, a => Dispatcher.BeginInvoke(() => _pomodoroFlyouts!.Toggle(a)),
                 () => Dispatcher.BeginInvoke(_pomodoro!.Toggle)), s));
+        if (s.ShowsWidget(WidgetIds.Timer) && monitor.Shows(WidgetIds.Timer))
+            modules.Add(Placed(TimerWidget.Definition(_timers!, a => Dispatcher.BeginInvoke(() => _timerFlyouts!.Toggle(a)),
+                () => Dispatcher.BeginInvoke(_timers!.Toggle)), s));
+        if (s.ShowsWidget(WidgetIds.Countdown) && monitor.Shows(WidgetIds.Countdown))
+            modules.Add(Placed(CountdownWidget.Definition(_countdown!, s.Countdown.Format,
+                a => Dispatcher.BeginInvoke(() => _countdownFlyouts!.Toggle(a))), s));
         if (s.ClipboardWidget.Enabled && monitor.Shows(WidgetIds.Clipboard))
             modules.Add(Placed(ClipboardWidget.Definition(_clipboard!, a => Dispatcher.BeginInvoke(() => _clipboardFlyouts!.Toggle(a))), s));
         if (s.ToolsWidget.Enabled && monitor.Shows(WidgetIds.Tools) && _toolsFlyouts is not null)
@@ -293,6 +317,8 @@ public partial class App : Application
             "media" => "Lejátszás",
             "audio" => "Hang",
             "pomodoro" => "Pomodoro",
+            "timer" => "Időzítő",
+            "countdown" => "Visszaszámláló",
             "clipboard" => "Vágólap",
             "tools" => "Eszközök",
             _ => decision.ModuleId,
@@ -347,6 +373,8 @@ public partial class App : Application
         if (now.Audio.MicMuteHotkey != old.Audio.MicMuteHotkey) Safely("hotkeys", () => ApplyHotkeys(now));
         if (now.QuietInFullscreen != old.QuietInFullscreen) ApplyGameMode(entering: false);
         if (now.Pomodoro != old.Pomodoro) _pomodoro?.Configure(now.Pomodoro);
+        if (now.Timer != old.Timer) _timers?.Configure(now.Timer);
+        if (now.Countdown != old.Countdown) _countdown?.Configure(now.Countdown);
         if (now.Alerts != old.Alerts) _alerts?.Configure(now.Alerts);
         if (now.Fps != old.Fps) _frameRate?.Configure(now.Fps.Enabled, now.Fps.OnlyFullscreen);
         if (now.Updates != old.Updates) _updates?.Configure(now.Updates.Automatic);
@@ -400,15 +428,91 @@ public partial class App : Application
     }
 
     /// <summary>Opens the Pomodoro panel next to a visible Pomodoro widget (the main taskbar's first).</summary>
-    private void OpenPomodoroPanel()
+    private void OpenPomodoroPanel() => OpenPanel(WidgetIds.Pomodoro, _pomodoroFlyouts, SettingsWindow.PomodoroPage);
+
+    /// <summary>
+    /// Opens a widget's panel next to the widget (the main taskbar's first visible one); with no
+    /// such widget on any taskbar, its settings page instead.
+    /// </summary>
+    private void OpenPanel<T>(string widgetId, FlyoutController<T>? flyouts, int settingsPage) where T : FlyoutWindow
     {
         if (_manager is null) return;
         var target = _manager.Status
             .OrderByDescending(st => st.Info.IsPrimary)
-            .Select(st => (Status: st, Placement: st.Layout?.Placements.FirstOrDefault(p => p.Id == WidgetIds.Pomodoro && p.Rect.Width > 0)))
+            .Select(st => (Status: st, Placement: st.Layout?.Placements.FirstOrDefault(p => p.Id == widgetId && p.Rect.Width > 0)))
             .FirstOrDefault(x => x.Placement is not null);
-        if (target.Placement is { } placement) _pomodoroFlyouts?.ShowAt(placement.Rect, target.Status.Info.Edge);
-        else ShowSettings(SettingsWindow.PomodoroPage);
+        if (target.Placement is { } placement) flyouts?.ShowAt(placement.Rect, target.Status.Info.Edge);
+        else ShowSettings(settingsPage);
+    }
+
+    /// <summary>Main UI thread: the timer ran out.</summary>
+    private void OnTimerFinished(TimerState t)
+    {
+        bool sound = _settings?.Current.Timer.Sound ?? true;
+        _tray?.ShowNotification("Lejárt az időzítő", $"{TimeText.Length(t.Length)} telt el. A tálcán vagy a panelen újraindíthatod.",
+            warning: false, sound: sound, onClick: () => OpenPanel(WidgetIds.Timer, _timerFlyouts, SettingsWindow.TimerPage));
+    }
+
+    /// <summary>Main UI thread: the panel picked a mode or a timer length; remembered for the next start.</summary>
+    private void RememberTimer(TimerMode mode, TimeSpan length)
+    {
+        int seconds = (int)Math.Round(length.TotalSeconds);
+        _settings?.Update(s => s.Timer.Mode == mode && s.Timer.Seconds == seconds ? s : s with { Timer = s.Timer with { Mode = mode, Seconds = seconds } });
+    }
+
+    /// <summary>Main UI thread: a date came (the notification, if wanted).</summary>
+    private void OnCountdownReached(CountdownItem item)
+    {
+        var c = _settings?.Current.Countdown ?? new CountdownSettings();
+        if (!c.Notify) return;
+        string title = item.Event.Name.Length > 0 ? $"Elérkezett: {item.Event.Name}" : "Elérkezett a dátum";
+        string text = CountdownText.Date(item.Target) + (item.Event.Yearly ? ". Jövőre újra számol." : ".");
+        _tray?.ShowNotification(title, text, warning: false, sound: c.Sound,
+            onClick: () => OpenPanel(WidgetIds.Countdown, _countdownFlyouts, SettingsWindow.CountdownPage));
+    }
+
+    /// <summary>The countdown panel: a date (its id) on the taskbar, or null for the nearest.</summary>
+    private void ChooseCountdown(string? id) =>
+        _settings?.Update(s => s.Countdown.Shown == id ? s : s with { Countdown = s.Countdown with { Shown = id } });
+
+    private string TimerCommand(string arg)
+    {
+        if (_timers is null) return "timer: not running";
+        var words = arg.Split(' ', 2, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        string verb = words.Length > 0 ? words[0] : "";
+        string rest = words.Length > 1 ? words[1] : "";
+        switch (verb)
+        {
+            case "": break;
+            case "toggle": _timers.Toggle(); break;
+            case "sw": _timers.ToggleStopwatch(); break;
+            case "sw-reset": _timers.ResetStopwatch(); break;
+            case "lap": _timers.Lap(); break;
+            case "t": _timers.ToggleTimer(); break;
+            case "t-reset": _timers.ResetTimer(); break;
+            case "set" or "start" or "add" when TimeText.ParseLength(rest) is { } length:
+                if (verb == "add") _timers.AddTime(length);
+                else _timers.SetTimer(length, start: verb == "start");
+                break;
+            case "mode" when rest is "stopwatch" or "timer":
+                _timers.SetMode(rest == "timer" ? TimerMode.Timer : TimerMode.Stopwatch);
+                break;
+            default: return "usage: timer [toggle | sw | sw-reset | lap | t | t-reset | set <length> | start <length> | add <length> | mode stopwatch|timer]";
+        }
+        return _timers.Describe();
+    }
+
+    /// <summary>countdown: the dates; countdown test: the notification of the taskbar's date, as if it came now.</summary>
+    private string CountdownCommand(string arg)
+    {
+        if (_countdown is null) return "countdown: not running";
+        if (arg == "test")
+        {
+            if (_countdown.State.Shown is not { } item) return "countdown: no dates";
+            OnCountdownReached(item);
+            return $"test notification: {CountdownText.Label(item)}";
+        }
+        return arg == "" ? _countdown.Describe() : "usage: countdown [test]";
     }
 
     private string PomodoroCommand(string arg)
@@ -763,6 +867,8 @@ public partial class App : Application
             "audio" => _audioFlyouts!.ShowAt,
             "system" => _systemFlyouts!.ShowAt,
             "pomodoro" => _pomodoroFlyouts!.ShowAt,
+            "timer" => _timerFlyouts!.ShowAt,
+            "countdown" => _countdownFlyouts!.ShowAt,
             "clipboard" => _clipboardFlyouts!.ShowAt,
             "tools" => _toolsFlyouts!.ShowAt,
             _ => null,
@@ -799,6 +905,8 @@ public partial class App : Application
         _mediaFlyouts?.Hide();
         _audioFlyouts?.Hide();
         _pomodoroFlyouts?.Hide();
+        _timerFlyouts?.Hide();
+        _countdownFlyouts?.Hide();
         _clipboardFlyouts?.Hide();
         _toolsFlyouts?.Hide();
     }
@@ -816,6 +924,8 @@ public partial class App : Application
         _alerts?.Dispose();
         _frameRate?.Dispose();
         _pomodoro?.Dispose();
+        _timers?.Dispose();
+        _countdown?.Dispose();
         _clipboardWatcher?.Dispose();
         _youTube?.Dispose(); // stops a running download; its temporary folder goes at the next start
         _updates?.Dispose();
