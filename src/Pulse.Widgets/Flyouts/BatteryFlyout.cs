@@ -7,28 +7,30 @@ using Pulse.Widgets.Peripherals;
 namespace Pulse.Widgets.Flyouts;
 
 /// <summary>
-/// The mouse battery panel: the mouse's name, the percentage large with a bar, charging, and
-/// when it was read; a button reads it again at once.
+/// A wireless device's battery panel (mouse, headset): the device's name, the percentage large
+/// with a bar, charging (if the device tells), and when it was read; a button reads it again.
 /// </summary>
-public sealed class MouseFlyout : FlyoutWindow
+public sealed class BatteryFlyout : FlyoutWindow
 {
     public const double FlyoutWidth = 300;
 
-    private readonly MouseBatteryService _mouse;
+    private readonly IBatteryDevice _device;
+    private readonly BatteryLook _look;
     private readonly TextBlock _name, _big, _status, _note;
     private readonly ColumnDefinition _filled, _empty;
     private readonly Border _fill;
     private readonly Border _main;
     private readonly Border _none;
-    private MouseBatteryState? _pending;
+    private BatteryState? _pending;
     private int _scheduled;
 
-    public MouseFlyout(MouseBatteryService mouse)
-        : base("Mouse", "Pulse – Egér", FlyoutWidth)
+    public BatteryFlyout(IBatteryDevice device, BatteryLook look)
+        : base(look.LogName, $"Pulse – {look.FallbackName}", FlyoutWidth)
     {
-        _mouse = mouse;
+        _device = device;
+        _look = look;
 
-        var title = Text("Egér akkumulátora", 12, FontWeights.Normal, Palette.Secondary);
+        var title = Text(look.Title, 12, FontWeights.Normal, Palette.Secondary);
         title.Margin = new Thickness(2, 0, 2, 10);
 
         _name = Text("", 13, FontWeights.SemiBold, Palette.Normal);
@@ -51,10 +53,10 @@ public sealed class MouseFlyout : FlyoutWindow
         _note = Note("");
         _note.Margin = new Thickness(0, 6, 0, 0);
         _main = Card(_name, _big, bar, _status, _note);
-        _none = Card(Note("Még nem válaszolt Logitech vezeték nélküli egér. Ha alszik, mozdítsd meg: a vevőn keresztül pár másodperc alatt jelentkezik."));
+        _none = Card(Note(look.NoneText));
 
         var footer = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 2, 0, 6) };
-        footer.Children.Add(FlyoutButton("Frissítés most", _mouse.Refresh));
+        footer.Children.Add(FlyoutButton("Frissítés most", _device.Refresh));
 
         var stack = new StackPanel();
         stack.Children.Add(title);
@@ -64,17 +66,17 @@ public sealed class MouseFlyout : FlyoutWindow
         Content = new Border { Padding = new Thickness(14, 12, 14, 6), Child = stack };
     }
 
-    protected override void BeforeShow() => Render(_mouse.State);
+    protected override void BeforeShow() => Render(_device.State);
 
     protected override void StartUpdates()
     {
-        _mouse.Changed += OnChanged;
-        Render(_mouse.State);
+        _device.Changed += OnChanged;
+        Render(_device.State);
     }
 
-    protected override void StopUpdates() => _mouse.Changed -= OnChanged;
+    protected override void StopUpdates() => _device.Changed -= OnChanged;
 
-    private void OnChanged(MouseBatteryState state)
+    private void OnChanged(BatteryState state)
     {
         Volatile.Write(ref _pending, state);
         if (Interlocked.Exchange(ref _scheduled, 1) == 0)
@@ -85,33 +87,34 @@ public sealed class MouseFlyout : FlyoutWindow
             }, DispatcherPriority.Normal);
     }
 
-    private void Render(MouseBatteryState s)
+    private void Render(BatteryState s)
     {
         bool known = s.Battery is not null;
         _none.Visibility = known ? Visibility.Collapsed : Visibility.Visible;
         _main.Visibility = known ? Visibility.Visible : Visibility.Collapsed;
         if (s.Battery is not { } b) return;
 
-        var accent = MouseText.LevelBrush(s.Level, Palette, Palette.Normal);
-        _name.Text = MouseText.Name(s);
-        _big.Text = MouseText.Percent(s);
-        _big.Foreground = MouseText.LevelBrush(s.Level, Palette, Palette.Foreground);
+        var accent = BatteryText.LevelBrush(s.Level, Palette, Palette.Normal);
+        _name.Text = BatteryText.Name(s, _look);
+        _big.Text = BatteryText.Percent(s);
+        _big.Foreground = BatteryText.LevelBrush(s.Level, Palette, Palette.Foreground);
         _fill.Background = b.Charge == ChargeState.Charging ? Palette.Success : accent;
         _filled.Width = new GridLength(Math.Clamp(b.Percent, 0, 100), GridUnitType.Star);
         _empty.Width = new GridLength(100 - Math.Clamp(b.Percent, 0, 100), GridUnitType.Star);
 
         string when = s.ReadAt is { } at ? Time(at) : "";
-        // Faded like on the taskbar while the mouse does not answer (yellow is for a low battery).
-        _big.Opacity = s.Online ? 1 : MouseText.AsleepOpacity;
+        // Faded like on the taskbar while the device does not answer (yellow is for a low battery).
+        _big.Opacity = s.Online ? 1 : BatteryText.AsleepOpacity;
         _fill.Opacity = _big.Opacity;
+        string? charge = BatteryText.Charge(b.Charge);
         _status.Text = s.Online
-            ? $"{MouseText.Charge(b.Charge)}{(s.Direct ? " · kábelen" : "")} · {when} olvasva"
+            ? $"{(charge is null ? "" : charge + " · ")}{(s.Direct ? "kábelen · " : "")}{when} olvasva"
             : $"Most nem válaszol: alszik vagy ki van kapcsolva. Ez a {when} mért érték.";
-        _note.Text = (b.Estimated ? "Becsült érték: ez az egér csak a szintet jelzi, százalékot nem. " : "") +
-                     "Percenként frissül. A tálcán 20% alatt sárga, 10% alatt piros.";
+        _note.Text = (b.Estimated ? "Becsült érték: ez az eszköz csak a szintet jelzi, százalékot nem. " : "") +
+                     _look.Note + " A tálcán 20% alatt sárga, 10% alatt piros.";
     }
 
-    /// <summary>"14:05", or "tegnap 14:05" / the date for an older reading.</summary>
+    /// <summary>"14:05-kor", or "tegnap 14:05-kor" / the date for an older reading.</summary>
     private static string Time(DateTime at)
     {
         var today = DateTime.Today;

@@ -9,8 +9,8 @@ internal readonly record struct HidPpReply(ReplyKind Kind, byte[] Payload, byte 
     public static HidPpReply None { get; } = new(ReplyKind.None, [], 0);
 }
 
-/// <summary>Charging state of a battery.</summary>
-public enum ChargeState { Discharging, Charging, Full }
+/// <summary>Charging state of a battery; Unknown: the device does not tell (a headset that only gives its level).</summary>
+public enum ChargeState { Discharging, Charging, Full, Unknown }
 
 /// <summary>One battery reading of a device.</summary>
 /// <param name="Estimated">The percentage is worked out from a level or a voltage, not measured.</param>

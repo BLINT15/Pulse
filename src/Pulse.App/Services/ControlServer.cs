@@ -30,7 +30,7 @@ internal sealed record ControlHooks(
     Func<string, string> Pomodoro,
     Func<string, string> Timer,
     Func<string, string> Countdown,
-    Func<string, string> Mouse,
+    Func<string, string, string> Battery,
     Func<string, string> Alerts,
     Func<string, string> Clipboard,
     Func<string, string> YouTube,
@@ -171,11 +171,11 @@ internal sealed partial class ControlServer : IDisposable
                     System.Windows.Threading.DispatcherPriority.Normal, CancellationToken.None, TimeSpan.FromSeconds(5));
             case "countdown-flyout":
                 return ShowFlyout("countdown", arg);
-            case "mouse":
-                // mouse, mouse refresh, mouse test 15 asleep, mouse test off (no UI thread needed).
-                return _hooks.Mouse(string.Join(' ', parts.Skip(1)).ToLowerInvariant());
-            case "mouse-flyout":
-                return ShowFlyout("mouse", arg);
+            case "mouse" or "headset":
+                // mouse, headset refresh, mouse test 15 asleep, mouse test off (no UI thread needed).
+                return _hooks.Battery(verb, string.Join(' ', parts.Skip(1)).ToLowerInvariant());
+            case "mouse-flyout" or "headset-flyout":
+                return ShowFlyout(verb[..^"-flyout".Length], arg);
             case "alerts":
                 // alerts: state and values; alerts test <kind>: a sample notification (made-up numbers).
                 return _hooks.Alerts(string.Join(' ', parts.Skip(1)).ToLowerInvariant());
@@ -300,7 +300,7 @@ internal sealed partial class ControlServer : IDisposable
             default:
                 return "commands: ping | status | perf [threads|memory|gc] | sensors | cpu-metric [utility|time] | flyout [taskbar#] | " +
                        "media-flyout [taskbar#] | audio-flyout [taskbar#] | pomodoro-flyout [taskbar#] | clipboard-flyout [taskbar#] | tools-flyout [taskbar#] | flyout-hide | " +
-                       "pomodoro [start|pause|toggle|skip|reset] | timer [toggle|sw|sw-reset|lap|t|t-reset|set|start|add <length>|mode stopwatch|timer] | countdown [test] | mouse [refresh|test <0-100> [asleep] [charging]|test off] | mouse-flyout [taskbar#] | alerts [test <kind>] | clipboard [pause|resume|clear] | youtube [open [url]|get <url> video|audio [quality] [folder]|cancel <id>|retry <id>|clear|update] | fps [target <pid>|auto|diag on|off] | audio | audio-default i | audio-volume 0-100 | mic-toggle | " +
+                       "pomodoro [start|pause|toggle|skip|reset] | timer [toggle|sw|sw-reset|lap|t|t-reset|set|start|add <length>|mode stopwatch|timer] | countdown [test] | mouse|headset [refresh|test <0-100> [asleep] [charging]|test off] | mouse-flyout|headset-flyout [taskbar#] | alerts [test <kind>] | clipboard [pause|resume|clear] | youtube [open [url]|get <url> video|audio [quality] [folder]|cancel <id>|retry <id>|clear|update] | fps [target <pid>|auto|diag on|off] | audio | audio-default i | audio-volume 0-100 | mic-toggle | " +
                        "fault <widget> post|render|apply | faults | game-mode [on|off|auto] | settings [page#] | settings-get | settings-set path json | autostart [on|off] | update [check|restart] | media | media-toggle | media-next | media-prev | media-seek s | viz | " +
                        "viz-force [on|off] | viz-device-change | keys | osd [caps|num|scroll|insert|mic] [taskbar#] | rebuild | reprobe | freeze-taskbar [s] | freeze-main [s] | exit";
         }

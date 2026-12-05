@@ -3,36 +3,6 @@ using Pulse.Core;
 
 namespace Pulse.Sensors.Peripherals;
 
-/// <summary>How worrying a battery level is: yellow below 20%, red below 10%.</summary>
-public enum BatteryLevel { Normal, Low, Critical }
-
-/// <summary>What is known about the wireless mouse's battery. Immutable.</summary>
-public sealed record MouseBatteryState
-{
-    public static MouseBatteryState None { get; } = new();
-
-    /// <summary>The mouse answers now; false: asleep, switched off or out of reach (the values are the last ones).</summary>
-    public bool Online { get; init; }
-
-    /// <summary>The device's own name, e.g. "MX Master 3S".</summary>
-    public string? Name { get; init; }
-
-    public BatteryReading? Battery { get; init; }
-
-    /// <summary>When the battery was last read (local time).</summary>
-    public DateTime? ReadAt { get; init; }
-
-    /// <summary>On its own cable (or Bluetooth), not through a receiver.</summary>
-    public bool Direct { get; init; }
-
-    /// <summary>A battery reading exists: the widget can show something.</summary>
-    public bool Known => Battery is not null;
-
-    public BatteryLevel Level => Battery is { } b ? LevelOf(b.Percent) : BatteryLevel.Normal;
-
-    public static BatteryLevel LevelOf(int percent) => percent < 10 ? BatteryLevel.Critical : percent < 20 ? BatteryLevel.Low : BatteryLevel.Normal;
-}
-
 /// <summary>
 /// Reads the battery of a Logitech wireless mouse over HID++, the protocol of its receiver
 /// (LIGHTSPEED, Unifying, Bolt) or its cable, the same way G HUB does, side by side with it.
@@ -40,7 +10,7 @@ public sealed record MouseBatteryState
 /// it sends, and keeps the last value when it stops answering (asleep or off). Nothing is ever
 /// written to the device's settings: only questions are sent.
 /// </summary>
-public sealed class MouseBatteryService : IDisposable
+public sealed class MouseBatteryService : IBatteryDevice
 {
     private const long ReadIntervalMs = 60_000;
     private const long RetryIntervalMs = 30_000;
@@ -62,8 +32,8 @@ public sealed class MouseBatteryService : IDisposable
     private volatile int _linkCount;
     private volatile string _device = "";
     private int _unsolicited;
-    private volatile MouseBatteryState _state = MouseBatteryState.None;
-    private volatile MouseBatteryState? _test;
+    private volatile BatteryState _state = BatteryState.None;
+    private volatile BatteryState? _test;
     private bool _started;
     private bool _disposed;
 
@@ -73,10 +43,10 @@ public sealed class MouseBatteryService : IDisposable
     }
 
     /// <summary>Raised on the service's thread (or the caller's, for a test value) when the state changes.</summary>
-    public event Action<MouseBatteryState>? Changed;
+    public event Action<BatteryState>? Changed;
 
     /// <summary>The state to show: the test value while there is one, else the real one.</summary>
-    public MouseBatteryState State => _test ?? _state;
+    public BatteryState State => _test ?? _state;
 
     public void Start()
     {
@@ -94,7 +64,7 @@ public sealed class MouseBatteryService : IDisposable
     }
 
     /// <summary>A made-up state to check the looks (control pipe); null: back to the real one.</summary>
-    public void SetTest(MouseBatteryState? state)
+    public void SetTest(BatteryState? state)
     {
         _test = state;
         Changed?.Invoke(State);
@@ -385,7 +355,7 @@ public sealed class MouseBatteryService : IDisposable
         Publish(now);
     }
 
-    private void Publish(MouseBatteryState state)
+    private void Publish(BatteryState state)
     {
         var old = _state;
         if (state == old) return;

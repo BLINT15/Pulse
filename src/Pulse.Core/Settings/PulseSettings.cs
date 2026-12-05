@@ -36,17 +36,18 @@ public static class WidgetIds
     public const string Timer = "timer";
     public const string Countdown = "countdown";
     public const string Mouse = "mouse";
+    public const string Headset = "headset";
 
-    public static IReadOnlyList<string> All { get; } = [System, Media, Audio, Pomodoro, Timer, Countdown, Clipboard, Tools, Mouse];
+    public static IReadOnlyList<string> All { get; } = [System, Media, Audio, Pomodoro, Timer, Countdown, Clipboard, Tools, Mouse, Headset];
 
     /// <summary>
     /// The order of the widgets before anyone changes it, left to right within each side. It matches
     /// the layout of the versions before the order could be set: media then Pomodoro on the left,
     /// the toolbar then the clipboard beside Start, audio, system, clipboard on the right. The stopwatch
     /// and the countdown came later: on the left, after the Pomodoro (an older list gets them at its end).
-    /// The mouse battery came last: at the right end, next to the corner of the taskbar.
+    /// The mouse and the headset battery came last: at the right end, next to the corner of the taskbar.
     /// </summary>
-    public static IReadOnlyList<string> DefaultOrder { get; } = [Media, Pomodoro, Timer, Countdown, Tools, Audio, System, Clipboard, Mouse];
+    public static IReadOnlyList<string> DefaultOrder { get; } = [Media, Pomodoro, Timer, Countdown, Tools, Audio, System, Clipboard, Mouse, Headset];
 }
 
 /// <summary>One taskbar widget: shown or not, on which side of the taskbar icons, and how big at most.</summary>
@@ -342,6 +343,12 @@ public sealed record PulseSettings
     /// </summary>
     public WidgetSettings MouseWidget { get; init; } = new() { Side = WidgetSide.Right };
 
+    /// <summary>
+    /// The wireless headset's battery (Audeze Maxwell, through its USB dongle). Like the mouse,
+    /// on a taskbar only once the headset has answered.
+    /// </summary>
+    public WidgetSettings HeadsetWidget { get; init; } = new() { Side = WidgetSide.Right };
+
     public YouTubeSettings YouTube { get; init; } = new();
 
     public UpdateSettings Updates { get; init; } = new();
@@ -431,6 +438,7 @@ public sealed record PulseSettings
         WidgetIds.Clipboard => ClipboardWidget,
         WidgetIds.Tools => ToolsWidget,
         WidgetIds.Mouse => MouseWidget,
+        WidgetIds.Headset => HeadsetWidget,
         _ => throw new ArgumentOutOfRangeException(nameof(widgetId), widgetId, "unknown widget"),
     };
 
@@ -457,6 +465,7 @@ public sealed record PulseSettings
         ClipboardWidget = NormalizeWidget(ClipboardWidget, WidgetSide.Right, enabled: false),
         ToolsWidget = NormalizeWidget(ToolsWidget, WidgetSide.BesideStart),
         MouseWidget = NormalizeWidget(MouseWidget, WidgetSide.Right),
+        HeadsetWidget = NormalizeWidget(HeadsetWidget, WidgetSide.Right),
         YouTube = (YouTube ?? new()).Normalized(),
         Updates = Updates ?? new(),
         Alerts = (Alerts ?? new()).Normalized(),
@@ -519,6 +528,7 @@ public sealed record PulseSettings
         ClipboardWidget != other.ClipboardWidget ||
         ToolsWidget != other.ToolsWidget ||
         MouseWidget != other.MouseWidget ||
+        HeadsetWidget != other.HeadsetWidget ||
         !SameMonitors(Monitors, other.Monitors) ||
         Visualizer != other.Visualizer ||
         VisualizerColor != other.VisualizerColor ||

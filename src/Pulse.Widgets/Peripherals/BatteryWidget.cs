@@ -2,7 +2,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
-using Pulse.Core.Settings;
 using Pulse.Sensors.Peripherals;
 using Pulse.Taskbar.Hosting;
 using Pulse.Taskbar.Layout;
@@ -12,31 +11,31 @@ using Pulse.Widgets.Theme;
 namespace Pulse.Widgets.Peripherals;
 
 /// <summary>
-/// The wireless mouse's battery on the taskbar; a click opens the details. Redraws when the
-/// service reports a reading (about once a minute). Taskbar UI thread; changes are posted
-/// without blocking.
+/// A wireless device's battery on the taskbar (mouse, headset); a click opens the details.
+/// Redraws when the device reports a reading (about once a minute). Taskbar UI thread; changes
+/// are posted without blocking.
 /// </summary>
-public sealed class MouseWidget : IWidgetView, IDisposable
+public sealed class BatteryWidget : IWidgetView, IDisposable
 {
     private readonly WidgetContext _context;
-    private readonly MouseBatteryService _mouse;
+    private readonly IBatteryDevice _device;
     private readonly Action<WidgetActivation> _onOpen;
     private readonly Dispatcher _dispatcher;
     private readonly Border _root;
-    private readonly MouseStrip _strip;
+    private readonly BatteryStrip _strip;
     private readonly DispatcherTimer _themeTimer;
     private WidgetState? _state;
-    private MouseBatteryState? _pending;
+    private BatteryState? _pending;
     private int _scheduled;
 
-    private MouseWidget(WidgetContext context, MouseBatteryService mouse, Action<WidgetActivation> onOpen)
+    private BatteryWidget(WidgetContext context, IBatteryDevice device, BatteryLook look, Action<WidgetActivation> onOpen)
     {
         _context = context;
-        _mouse = mouse;
+        _device = device;
         _onOpen = onOpen;
         _dispatcher = Dispatcher.CurrentDispatcher;
 
-        _strip = new MouseStrip { Palette = Palette.ForTaskbar() };
+        _strip = new BatteryStrip { Look = look, Palette = Palette.ForTaskbar() };
         _root = new Border { Focusable = false, SnapsToDevicePixels = true, UseLayoutRounding = true, Child = _strip, Background = _strip.Palette.HitTestable };
 
         _root.MouseEnter += (_, _) => SetHover(true);
@@ -63,20 +62,20 @@ public sealed class MouseWidget : IWidgetView, IDisposable
         _themeTimer = new DispatcherTimer(TimeSpan.FromSeconds(5), DispatcherPriority.Background, (_, _) => CheckTheme(), _dispatcher);
         _themeTimer.Start();
 
-        _mouse.Changed += OnChanged;
-        Render(_mouse.State);
+        _device.Changed += OnChanged;
+        Render(_device.State);
     }
 
-    public static ModuleRequest Request { get; } = new(
-        Id: WidgetIds.Mouse,
-        Priority: 24, // small: it shrinks after the system widget, before the countdown and the media widget
+    public static ModuleRequest RequestFor(BatteryLook look) => new(
+        Id: look.Id,
+        Priority: look.Priority,
         PreferredZone: ZoneKind.AfterIcons,
-        FullDip: MouseLayout.FullWidth,
-        CompactDip: MouseLayout.CompactWidth,
-        IconDip: MouseLayout.IconWidth);
+        FullDip: BatteryLayout.FullWidth,
+        CompactDip: BatteryLayout.CompactWidth,
+        IconDip: BatteryLayout.IconWidth);
 
-    public static ModuleDefinition Definition(MouseBatteryService mouse, Action<WidgetActivation> onOpen) =>
-        new(Request, ctx => new MouseWidget(ctx, mouse, onOpen));
+    public static ModuleDefinition Definition(IBatteryDevice device, BatteryLook look, Action<WidgetActivation> onOpen) =>
+        new(RequestFor(look), ctx => new BatteryWidget(ctx, device, look, onOpen));
 
     public FrameworkElement Element => _root;
 
@@ -95,7 +94,7 @@ public sealed class MouseWidget : IWidgetView, IDisposable
         _strip.InvalidateVisual();
     }
 
-    private void OnChanged(MouseBatteryState state)
+    private void OnChanged(BatteryState state)
     {
         Volatile.Write(ref _pending, state);
         if (Interlocked.Exchange(ref _scheduled, 1) == 0)
@@ -106,7 +105,7 @@ public sealed class MouseWidget : IWidgetView, IDisposable
             }, DispatcherPriority.Normal);
     }
 
-    private void Render(MouseBatteryState state)
+    private void Render(BatteryState state)
     {
         _strip.State = state;
         _strip.InvalidateVisual();
@@ -124,6 +123,6 @@ public sealed class MouseWidget : IWidgetView, IDisposable
     public void Dispose()
     {
         _themeTimer.Stop();
-        _mouse.Changed -= OnChanged;
+        _device.Changed -= OnChanged;
     }
 }

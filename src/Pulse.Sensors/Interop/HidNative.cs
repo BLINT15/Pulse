@@ -36,6 +36,9 @@ internal static unsafe partial class HidNative
     public const int HIDP_STATUS_SUCCESS = 0x00110000;
     public const int CR_SUCCESS = 0;
 
+    /// <summary>HID_OUT_CTL_CODE(104): an input report on request (a GET_REPORT control transfer).</summary>
+    public const uint IOCTL_HID_GET_INPUT_REPORT = 0x000B01A2;
+
     /// <summary>GUID_DEVINTERFACE_HID.</summary>
     public static readonly Guid HidInterface = new("4D1E55B2-F16F-11CF-88CB-001111000030");
 
@@ -57,6 +60,10 @@ internal static unsafe partial class HidNative
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool CancelIoEx(SafeFileHandle file, NativeOverlapped* overlapped);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool DeviceIoControl(SafeFileHandle device, uint code, byte* input, int inputLength, byte* output, int outputLength, int* returned, NativeOverlapped* overlapped);
 
     [LibraryImport("hid.dll")]
     [return: MarshalAs(UnmanagedType.U1)]
@@ -90,6 +97,14 @@ internal static unsafe partial class HidNative
             return new string(buffer).Split('\0', StringSplitOptions.RemoveEmptyEntries).ToList();
         }
         return [];
+    }
+
+    /// <summary>The product id in a device path ("...&amp;PID_4B19&amp;..."), or -1.</summary>
+    public static int ProductId(string path)
+    {
+        int i = path.IndexOf("pid_", StringComparison.OrdinalIgnoreCase);
+        if (i < 0 || i + 8 > path.Length) return -1;
+        return int.TryParse(path.AsSpan(i + 4, 4), System.Globalization.NumberStyles.HexNumber, null, out int id) ? id : -1;
     }
 
     /// <summary>Usage page, usage and report lengths of an open HID collection.</summary>

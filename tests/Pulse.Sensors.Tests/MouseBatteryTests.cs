@@ -163,15 +163,15 @@ public class MouseBatteryTests
     [Fact]
     public void Yellow_below_20_red_below_10()
     {
-        Assert.Equal(BatteryLevel.Critical, MouseBatteryState.LevelOf(0));
-        Assert.Equal(BatteryLevel.Critical, MouseBatteryState.LevelOf(9));
-        Assert.Equal(BatteryLevel.Low, MouseBatteryState.LevelOf(10));
-        Assert.Equal(BatteryLevel.Low, MouseBatteryState.LevelOf(19));
-        Assert.Equal(BatteryLevel.Normal, MouseBatteryState.LevelOf(20));
-        Assert.Equal(BatteryLevel.Normal, MouseBatteryState.LevelOf(100));
+        Assert.Equal(BatteryLevel.Critical, BatteryState.LevelOf(0));
+        Assert.Equal(BatteryLevel.Critical, BatteryState.LevelOf(9));
+        Assert.Equal(BatteryLevel.Low, BatteryState.LevelOf(10));
+        Assert.Equal(BatteryLevel.Low, BatteryState.LevelOf(19));
+        Assert.Equal(BatteryLevel.Normal, BatteryState.LevelOf(20));
+        Assert.Equal(BatteryLevel.Normal, BatteryState.LevelOf(100));
 
-        Assert.False(MouseBatteryState.None.Known);
-        var low = new MouseBatteryState { Battery = new BatteryReading(12, false, ChargeState.Discharging) };
+        Assert.False(BatteryState.None.Known);
+        var low = new BatteryState { Battery = new BatteryReading(12, false, ChargeState.Discharging) };
         Assert.True(low.Known);
         Assert.Equal(BatteryLevel.Low, low.Level);
         Assert.False(low.Online);

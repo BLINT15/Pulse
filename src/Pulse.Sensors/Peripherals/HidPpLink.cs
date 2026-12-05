@@ -18,6 +18,7 @@ internal sealed unsafe class HidChannel : IDisposable
     private readonly int _outLength;
     private readonly byte* _readBuffer;
     private readonly byte* _writeBuffer;
+    private readonly byte* _requestBuffer;
     private readonly NativeOverlapped* _readOverlapped;
     private readonly NativeOverlapped* _writeOverlapped;
     private readonly ManualResetEvent _readDone = new(false);
@@ -32,6 +33,7 @@ internal sealed unsafe class HidChannel : IDisposable
         _outLength = outLength;
         _readBuffer = (byte*)NativeMemory.AllocZeroed((nuint)inLength);
         _writeBuffer = (byte*)NativeMemory.AllocZeroed((nuint)outLength);
+        _requestBuffer = (byte*)NativeMemory.AllocZeroed((nuint)inLength);
         _readOverlapped = (NativeOverlapped*)NativeMemory.AllocZeroed((nuint)sizeof(NativeOverlapped));
         _writeOverlapped = (NativeOverlapped*)NativeMemory.AllocZeroed((nuint)sizeof(NativeOverlapped));
     }
@@ -101,6 +103,43 @@ internal sealed unsafe class HidChannel : IDisposable
         return HidNative.GetOverlappedResult(_handle, _writeOverlapped, out _, false);
     }
 
+    /// <summary>
+    /// Asks the device for input report <paramref name="reportId"/> (GET_REPORT), for devices that
+    /// answer only when asked; null when it did not come in time or the device is gone. Uses the
+    /// write's OVERLAPPED block: the two never run at once (one thread).
+    /// </summary>
+    public byte[]? GetInputReport(byte reportId, int timeoutMs = 1000)
+    {
+        if (Broken || _disposed) return null;
+        var buffer = new Span<byte>(_requestBuffer, _inLength);
+        buffer.Clear();
+        buffer[0] = reportId;
+        _writeDone.Reset();
+        *_writeOverlapped = default;
+        _writeOverlapped->EventHandle = _writeDone.SafeWaitHandle.DangerousGetHandle();
+        int got;
+        if (!HidNative.DeviceIoControl(_handle, HidNative.IOCTL_HID_GET_INPUT_REPORT, _requestBuffer, _inLength, _requestBuffer, _inLength, &got, _writeOverlapped))
+        {
+            if (Marshal.GetLastPInvokeError() != HidNative.ERROR_IO_PENDING)
+            {
+                Broken = true;
+                return null;
+            }
+            if (!_writeDone.WaitOne(timeoutMs))
+            {
+                HidNative.CancelIoEx(_handle, _writeOverlapped);
+                HidNative.GetOverlappedResult(_handle, _writeOverlapped, out _, true);
+                return null;
+            }
+            if (!HidNative.GetOverlappedResult(_handle, _writeOverlapped, out got, false))
+            {
+                Broken = true;
+                return null;
+            }
+        }
+        return buffer[..Math.Min(got, _inLength)].ToArray();
+    }
+
     public void Dispose()
     {
         if (_disposed) return;
@@ -115,6 +154,7 @@ internal sealed unsafe class HidChannel : IDisposable
         _handle.Dispose();
         NativeMemory.Free(_readBuffer);
         NativeMemory.Free(_writeBuffer);
+        NativeMemory.Free(_requestBuffer);
         NativeMemory.Free(_readOverlapped);
         NativeMemory.Free(_writeOverlapped);
         _readDone.Dispose();
