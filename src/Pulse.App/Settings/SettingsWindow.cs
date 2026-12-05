@@ -30,13 +30,16 @@ internal sealed record SettingsServices(
     Action ShowDeveloperWindow,
     Action TestAlert,
     UpdateService? Updates,
-    Action RestartForUpdate);
+    Action RestartForUpdate,
+    HomeAssistantBridge? HomeAssistant,
+    Pulse.Core.Security.SecretStore? Secrets,
+    Action TestNotification);
 
 /// <summary>
 /// Pulse's settings, in the look of Windows 11 Settings (the built-in Fluent theme, Mica).
 /// Every change applies and is saved at once; there is no OK / Cancel.
 /// </summary>
-internal sealed class SettingsWindow : Window
+internal sealed partial class SettingsWindow : Window
 {
     private const string IconFont = "Segoe Fluent Icons, Segoe MDL2 Assets";
 
@@ -48,6 +51,7 @@ internal sealed class SettingsWindow : Window
     public const int TimerPage = 7;
     public const int CountdownPage = 8;
     public const int ClipboardPage = 9;
+    public const int HomeAssistantPage = 10;
 
     private readonly SettingsServices _services;
     private readonly ListBox _nav = new();
@@ -81,6 +85,7 @@ internal sealed class SettingsWindow : Window
             ("\uE121", "Időzítő", BuildTimer),
             ("\uEC92", "Visszaszámláló", BuildCountdown),
             ("\uE77F", "Vágólap", BuildClipboard),
+            ("\uE80F", "Home Assistant", BuildHomeAssistant),
             ("\uE946", "Névjegy és napló", BuildAbout),
         ];
 

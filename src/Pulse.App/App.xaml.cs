@@ -9,8 +9,10 @@ using Pulse.App.Widgets;
 using Pulse.Core;
 using Pulse.Core.Clipboard;
 using Pulse.Core.Dates;
+using Pulse.Core.Home;
 using Pulse.Core.Input;
 using Pulse.Core.Pomodoro;
+using Pulse.Core.Security;
 using Pulse.Core.Settings;
 using Pulse.Core.Timers;
 using Pulse.Core.Tools.YouTube;
@@ -81,6 +83,9 @@ public partial class App : Application
     private TrayIcon? _tray;
     private GameMode? _gameMode;
     private UpdateService? _updates;
+    private SecretStore? _secrets;
+    private ToastPresenter? _toasts;
+    private HomeAssistantBridge? _homeAssistant;
     private SettingsWindow? _settingsWindow;
     private ControlWindow? _devWindow;
     private Timer? _perfTimer;
@@ -95,6 +100,12 @@ public partial class App : Application
         _singleInstance = new Mutex(true, @"Local\Pulse.SingleInstance", out bool isFirst);
         if (!isFirst)
         {
+            // Windows starting us for a click on a notification: the running Pulse already got it.
+            if (e.Args.Any(a => a.StartsWith("-ToastActivated", StringComparison.OrdinalIgnoreCase) || a.Equals("-Embedding", StringComparison.OrdinalIgnoreCase)))
+            {
+                Shutdown();
+                return;
+            }
             // Started again (Start menu, double click): the running Pulse opens its settings.
             // We were started by the user, so we may hand it the right to come to the front.
             ControlServer.AllowAnyForeground();
@@ -223,6 +234,7 @@ public partial class App : Application
             YouTube: YouTubeCommand,
             Update: UpdateCommand,
             Fps: FpsCommand,
+            HomeAssistant: HomeAssistantCommand,
             GameMode: arg =>
             {
                 if (_gameMode is null) return "game mode: not running";
@@ -257,6 +269,20 @@ public partial class App : Application
             updates.Downloaded += version => Dispatcher.BeginInvoke(() => _tray?.ShowNotification("Frissítés letöltve",
                 $"A Pulse {version} a következő indításkor települ. Ha most szeretnéd, kattints ide.", warning: false, onClick: RestartForUpdate));
             if (updates.IsInstalled) Autostart.TakeOverForInstalledCopy();
+        });
+
+        Safely("home assistant", () =>
+        {
+            _secrets = new SecretStore(SecretStore.DefaultPath);
+            _toasts = new ToastPresenter(_updates?.AppId);
+            var bridge = _homeAssistant = new HomeAssistantBridge(new HomeAssistantSources(
+                settings, _secrets, audio, sensors, media,
+                id => _batteries.FirstOrDefault(b => b.Look.Id == id)?.Device?.State,
+                ShowHomeAssistantNotification,
+                _updates?.CurrentVersion ?? typeof(App).Assembly.GetName().Version?.ToString(3) ?? "?"));
+            _systemEvents.Suspending += bridge.Suspend;
+            _systemEvents.Resumed += bridge.Resume;
+            bridge.Apply(s.HomeAssistant);
         });
 
         if (HasFlag("--dev")) ShowDeveloperWindow();
@@ -399,6 +425,47 @@ public partial class App : Application
         foreach (var battery in _batteries)
             if (now.Widget(battery.Look.Id).Enabled != old.Widget(battery.Look.Id).Enabled)
                 Safely(battery.Look.LogName.ToLowerInvariant() + " battery", () => battery.Apply(now.Widget(battery.Look.Id).Enabled));
+        if (now.HomeAssistant != old.HomeAssistant || now.Audio.HiddenOutputs != old.Audio.HiddenOutputs)
+            Safely("home assistant", () => _homeAssistant?.Apply(now.HomeAssistant));
+    }
+
+    // ---- home assistant --------------------------------------------------------------------
+
+    /// <summary>Any thread: a notification from Home Assistant; a tray balloon (no buttons) if Windows notifications fail.</summary>
+    private void ShowHomeAssistantNotification(HaNotification n, string? image, Action<string> onButton)
+    {
+        string title = n.Title.Length > 0 ? n.Title : "Home Assistant";
+        var buttons = n.Actions.Select(a => new ToastButton(a.Action, a.Title)).ToList();
+        var expires = n.DurationSeconds is { } seconds ? TimeSpan.FromSeconds(seconds) : (TimeSpan?)null;
+        if (_toasts?.Show(title, n.Message, image, buttons, expires, "Home Assistant", onButton) != true)
+            Dispatcher.BeginInvoke(() => _tray?.ShowNotification(title, n.Message, warning: false));
+    }
+
+    /// <summary>Control pipe: home-assistant [retry | leftovers | notify-test]. Never shows the password or token.</summary>
+    private string HomeAssistantCommand(string arg)
+    {
+        if (_homeAssistant is not { } ha) return "home assistant: not running";
+        switch (arg)
+        {
+            case "":
+                break;
+            case "retry":
+                ha.RetryNow();
+                break;
+            case "leftovers":
+                var leftovers = ha.Leftovers;
+                return leftovers.Count == 0 ? "no leftover entities" : string.Join("\n", leftovers.Select(l => $"{l.Name}  ({l.Topic})"));
+            case "notify-test":
+                // A local sample: nothing goes to Home Assistant, a button press is only logged.
+                ShowHomeAssistantNotification(
+                    new HaNotification("[próba] Home Assistant", "Így jelenik meg egy értesítés a Home Assistantből.", null, null, 30,
+                        [new HaNotificationAction("test_ok", "Rendben"), new HaNotificationAction("test_later", "Később")]),
+                    null, action => Log.Info($"Home Assistant: test notification button '{action}' (not reported)"));
+                return "test notification shown";
+            default:
+                return "usage: home-assistant [retry | leftovers | notify-test]";
+        }
+        return ha.Describe();
     }
 
     /// <summary>
@@ -845,7 +912,10 @@ public partial class App : Application
             ShowDeveloperWindow: ShowDeveloperWindow,
             TestAlert: () => Log.Info("Settings: " + AlertsCommand("test")),
             Updates: _updates,
-            RestartForUpdate: RestartForUpdate));
+            RestartForUpdate: RestartForUpdate,
+            HomeAssistant: _homeAssistant,
+            Secrets: _secrets,
+            TestNotification: () => Log.Info("Settings: " + HomeAssistantCommand("notify-test"))));
         _settingsWindow.Closed += (_, _) => _settingsWindow = null;
         _settingsWindow.ShowPage(page);
         _settingsWindow.Show();
@@ -937,6 +1007,9 @@ public partial class App : Application
     {
         Log.Info("Pulse shutting down");
         _perfTimer?.Dispose();
+        // "offline" to Home Assistant while the network is surely still there.
+        try { _homeAssistant?.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(3)); }
+        catch (Exception ex) { Log.Warn($"Home Assistant: stopping failed ({ex.Message})"); }
         _tray?.Dispose();
         _control?.Dispose();
         _hotkeys?.Dispose();

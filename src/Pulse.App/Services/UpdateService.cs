@@ -52,6 +52,9 @@ internal sealed class UpdateService : IDisposable
 
     public bool IsInstalled => _manager is not null;
 
+    /// <summary>The installed copy's package id (Velopack's AppId), or null for a dev build.</summary>
+    public string? AppId => _manager?.AppId;
+
     public string CurrentVersion =>
         _manager?.CurrentVersion?.ToString() ?? typeof(UpdateService).Assembly.GetName().Version?.ToString(3) ?? "?";
 

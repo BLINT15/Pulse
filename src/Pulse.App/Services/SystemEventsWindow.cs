@@ -15,6 +15,8 @@ internal sealed partial class SystemEventsWindow : IDisposable
     private const int WM_SETTINGCHANGE = 0x001A;
     private const int WM_DISPLAYCHANGE = 0x007E;
     private const int SPI_SETWORKAREA = 0x002F;
+    private const int WM_POWERBROADCAST = 0x0218;
+    private const int PBT_APMSUSPEND = 0x0004, PBT_APMRESUMESUSPEND = 0x0007, PBT_APMRESUMEAUTOMATIC = 0x0012;
 
     private readonly TaskbarManager _manager;
     private readonly HwndSource _source;
@@ -35,6 +37,12 @@ internal sealed partial class SystemEventsWindow : IDisposable
         Log.Info($"System events window ready (TaskbarCreated=0x{_taskbarCreated:X})");
     }
 
+    /// <summary>Main UI thread: the PC is going to sleep or hibernate.</summary>
+    public event Action? Suspending;
+
+    /// <summary>Main UI thread: the PC woke up (may come twice per wake).</summary>
+    public event Action? Resumed;
+
     private nint WndProc(nint hwnd, int msg, nint wParam, nint lParam, ref bool handled)
     {
         if (msg == (int)_taskbarCreated && _taskbarCreated != 0)
@@ -44,6 +52,19 @@ internal sealed partial class SystemEventsWindow : IDisposable
         else if (msg == WM_DISPLAYCHANGE)
         {
             _manager.RequestRebuild("WM_DISPLAYCHANGE");
+        }
+        else if (msg == WM_POWERBROADCAST)
+        {
+            switch ((int)wParam)
+            {
+                case PBT_APMSUSPEND:
+                    Log.Info("Power: going to sleep");
+                    Suspending?.Invoke();
+                    break;
+                case PBT_APMRESUMEAUTOMATIC or PBT_APMRESUMESUSPEND:
+                    Resumed?.Invoke();
+                    break;
+            }
         }
         else if (msg == WM_SETTINGCHANGE)
         {

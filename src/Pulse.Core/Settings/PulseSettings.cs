@@ -414,6 +414,9 @@ public sealed record PulseSettings
 
     public FpsSettings Fps { get; init; } = new();
 
+    /// <summary>The connection to Home Assistant (off until set up).</summary>
+    public HomeAssistantSettings HomeAssistant { get; init; } = new();
+
     public static PulseSettings Default { get; } = new();
 
     public MonitorSettings Monitor(string monitorName) =>
@@ -474,6 +477,7 @@ public sealed record PulseSettings
         Countdown = (Countdown ?? new()).Normalized(),
         Clipboard = (Clipboard ?? new()).Normalized(),
         Fps = Fps ?? new(),
+        HomeAssistant = (HomeAssistant ?? new()).Normalized(),
         WidgetOrder = NormalizeOrder(WidgetOrder),
         IconStyle = Enum.IsDefined(IconStyle) ? IconStyle : IconStyle.Default,
     };
