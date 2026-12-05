@@ -168,6 +168,11 @@ internal sealed partial class SettingsWindow : Window
             Log.Error($"Settings page '{title}' failed", ex);
             page.Children.Add(Note($"Ez az oldal nem töltődött be: {ex.Message}", critical: true));
         }
+        // A control on the old page may still hold the mouse: the picker list during its double
+        // click, an open combo box. Taking the page away under it throws inside WPF (the list
+        // auto-scrolls its detached panel), so let go of the mouse first.
+        if (Mouse.Captured is Visual held && _page.Content is Visual old && old.IsAncestorOf(held))
+            Mouse.Capture(null);
         _page.Content = page;
         if (keepScroll)
             Dispatcher.BeginInvoke(() => _scroll.ScrollToVerticalOffset(offset), System.Windows.Threading.DispatcherPriority.Loaded);
