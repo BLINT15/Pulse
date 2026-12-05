@@ -1,5 +1,4 @@
 ﻿using System.Diagnostics;
-using System.Windows.Automation;
 using Pulse.Taskbar.Interop;
 using Pulse.Taskbar.Layout;
 
@@ -17,8 +16,9 @@ public sealed record ProbeResult(
 }
 
 /// <summary>
-/// Reads the Windows 11 XAML taskbar through UI Automation. Slow and cross-process, so it is
-/// only ever called from the watcher's worker threads, never from a UI thread.
+/// Reads the Windows 11 XAML taskbar through UI Automation (the COM client, see
+/// <see cref="UiaElement"/>). Slow and cross-process, so it is only ever called from the
+/// watcher's worker threads, never from a UI thread.
 /// </summary>
 public static class TaskbarProbe
 {
@@ -68,34 +68,29 @@ public static class TaskbarProbe
         nint inputSite = Native.FindWindowEx(bridge, 0, InputSiteClass, null);
 
         // Start below our own child windows so UIA never has to talk to them.
-        var root = AutomationElement.FromHandle(inputSite != 0 ? inputSite : bridge);
-
-        var cache = new CacheRequest { AutomationElementMode = AutomationElementMode.Full };
-        cache.Add(AutomationElement.AutomationIdProperty);
-        cache.Add(AutomationElement.BoundingRectangleProperty);
+        using var root = UiaElement.FromHandle(inputSite != 0 ? inputSite : bridge);
 
         var obstacles = new List<RectPx>(32);
         RectPx? main = null;
-
-        using (cache.Activate())
+        UiaElement? frame = null;
+        try
         {
-            AutomationElement? frame = null;
-            foreach (AutomationElement el in root.FindAll(TreeScope.Children, Automation.ControlViewCondition))
-            {
-                if (el.Cached.AutomationId == FrameId) { frame = el; continue; }
-                AddRect(obstacles, el.Cached.BoundingRectangle, taskbar.Bounds);
-            }
+            foreach (var child in root.Children(FrameId, out frame))
+                if (child.AutomationId != FrameId) AddRect(obstacles, child.Bounds, taskbar.Bounds);
 
-            frame ??= root.FindFirst(TreeScope.Descendants,
-                new PropertyCondition(AutomationElement.AutomationIdProperty, FrameId));
+            frame ??= root.FindDescendant(FrameId);
             if (frame is null) return new ProbeResult([], null, "uia", TimeSpan.Zero, "UIA: TaskbarFrame not found");
 
-            foreach (AutomationElement el in frame.FindAll(TreeScope.Children, Automation.ControlViewCondition))
+            foreach (var child in frame.Children(null, out _))
             {
-                var rect = AddRect(obstacles, el.Cached.BoundingRectangle, taskbar.Bounds);
-                if (rect is { } r && el.Cached.AutomationId != WidgetsButtonId)
+                var rect = AddRect(obstacles, child.Bounds, taskbar.Bounds);
+                if (rect is { } r && child.AutomationId != WidgetsButtonId)
                     main = main is { } m ? m.Union(r) : r;
             }
+        }
+        finally
+        {
+            frame?.Dispose();
         }
 
         return new ProbeResult(obstacles, main, "uia", TimeSpan.Zero, null);
@@ -173,13 +168,9 @@ public static class TaskbarProbe
         return rect.IsEmpty || !rect.Intersects(taskbar) ? null : rect;
     }
 
-    private static RectPx? AddRect(List<RectPx> list, System.Windows.Rect rect, RectPx taskbar)
+    private static RectPx? AddRect(List<RectPx> list, RectPx r, RectPx taskbar)
     {
-        if (rect.IsEmpty || rect.Width < 1 || rect.Height < 1) return null;
-        var r = new RectPx(
-            (int)Math.Floor(rect.Left), (int)Math.Floor(rect.Top),
-            (int)Math.Ceiling(rect.Right), (int)Math.Ceiling(rect.Bottom));
-        if (!r.Intersects(taskbar)) return null;
+        if (r.Width < 1 || r.Height < 1 || !r.Intersects(taskbar)) return null;
         list.Add(r);
         return r;
     }
