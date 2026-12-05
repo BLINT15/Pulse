@@ -273,7 +273,7 @@ internal sealed class SettingsWindow : Window
         var panel = new StackPanel();
         panel.Children.Add(Note("A „bal oldal” a tálca bal szélére, „a Start mellett” közvetlenül a Start gomb elé (az ikonokkal együtt mozog), " +
                                 "a „jobb oldal” az ikonok mögé, a tálcasarok mellé kerül. " +
-                                "Ha szűkös a hely, előbb a hang-, az időzítő-, aztán a Pomodoro-, majd a rendszerwidget megy kisebbre; a vágólap és az eszköztár ikonja, " +
+                                "Ha szűkös a hely, előbb a hang-, az időzítő-, aztán a Pomodoro-, majd a rendszerwidget megy kisebbre; az egér, a vágólap és az eszköztár ikonja, " +
                                 "a visszaszámláló és a médiawidget marad legtovább."));
 
         panel.Children.Add(WidgetCard("\uE9D9", "Rendszer", "Processzor, videókártya, memória és hálózat.",
@@ -293,6 +293,10 @@ internal sealed class SettingsWindow : Window
             s => s.ClipboardWidget, (s, w) => s with { ClipboardWidget = w }));
         panel.Children.Add(WidgetCard("\uE90F", "Eszközök", "Kis eszközök egy kattintásra; elsőként a YouTube-letöltő (videó vagy MP3).",
             s => s.ToolsWidget, (s, w) => s with { ToolsWidget = w }));
+        panel.Children.Add(WidgetCard("\uE962", "Egér akkumulátora",
+            "A Logitech vezeték nélküli egér töltöttsége százalékban; 20% alatt sárga, 10% alatt piros, ha az egér alszik, halványan az utolsó érték. " +
+            "Csak akkor jelenik meg, ha egy ilyen egér válaszolt. Kikapcsolva a Pulse nem kérdezi az egeret.",
+            s => s.MouseWidget, (s, w) => s with { MouseWidget = w }));
 
         panel.Children.Add(Group("Sorrend és megjelenés"));
         panel.Children.Add(OrderCard());
@@ -782,6 +786,7 @@ internal sealed class SettingsWindow : Window
         WidgetIds.Countdown => ("\uEC92", "Visszaszámláló"),
         WidgetIds.Clipboard => ("\uE77F", "Vágólap"),
         WidgetIds.Tools => ("\uE90F", "Eszközök"),
+        WidgetIds.Mouse => ("\uE962", "Egér"),
         _ => ("\uE75B", id),
     };
 
@@ -955,7 +960,7 @@ internal sealed class SettingsWindow : Window
                  {
                      (WidgetIds.System, "Rendszer"), (WidgetIds.Media, "Média"), (WidgetIds.Audio, "Hang"),
                      (WidgetIds.Pomodoro, "Pomodoro"), (WidgetIds.Timer, "Időzítő"), (WidgetIds.Countdown, "Visszaszámláló"),
-                     (WidgetIds.Clipboard, "Vágólap"), (WidgetIds.Tools, "Eszközök"),
+                     (WidgetIds.Clipboard, "Vágólap"), (WidgetIds.Tools, "Eszközök"), (WidgetIds.Mouse, "Egér"),
                  })
         {
             bool globallyOn = Current.Widget(id).Enabled;

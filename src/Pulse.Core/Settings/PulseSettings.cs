@@ -35,16 +35,18 @@ public static class WidgetIds
     public const string Tools = "tools";
     public const string Timer = "timer";
     public const string Countdown = "countdown";
+    public const string Mouse = "mouse";
 
-    public static IReadOnlyList<string> All { get; } = [System, Media, Audio, Pomodoro, Timer, Countdown, Clipboard, Tools];
+    public static IReadOnlyList<string> All { get; } = [System, Media, Audio, Pomodoro, Timer, Countdown, Clipboard, Tools, Mouse];
 
     /// <summary>
     /// The order of the widgets before anyone changes it, left to right within each side. It matches
     /// the layout of the versions before the order could be set: media then Pomodoro on the left,
     /// the toolbar then the clipboard beside Start, audio, system, clipboard on the right. The stopwatch
     /// and the countdown came later: on the left, after the Pomodoro (an older list gets them at its end).
+    /// The mouse battery came last: at the right end, next to the corner of the taskbar.
     /// </summary>
-    public static IReadOnlyList<string> DefaultOrder { get; } = [Media, Pomodoro, Timer, Countdown, Tools, Audio, System, Clipboard];
+    public static IReadOnlyList<string> DefaultOrder { get; } = [Media, Pomodoro, Timer, Countdown, Tools, Audio, System, Clipboard, Mouse];
 }
 
 /// <summary>One taskbar widget: shown or not, on which side of the taskbar icons, and how big at most.</summary>
@@ -334,6 +336,12 @@ public sealed record PulseSettings
     /// <summary>The toolbar: an icon that opens the small tools (the YouTube downloader, …).</summary>
     public WidgetSettings ToolsWidget { get; init; } = new() { Side = WidgetSide.BesideStart };
 
+    /// <summary>
+    /// The wireless mouse's battery (Logitech, HID++). The app puts it on a taskbar only once a
+    /// mouse has answered, so without such a mouse nothing shows.
+    /// </summary>
+    public WidgetSettings MouseWidget { get; init; } = new() { Side = WidgetSide.Right };
+
     public YouTubeSettings YouTube { get; init; } = new();
 
     public UpdateSettings Updates { get; init; } = new();
@@ -422,6 +430,7 @@ public sealed record PulseSettings
         WidgetIds.Countdown => CountdownWidget,
         WidgetIds.Clipboard => ClipboardWidget,
         WidgetIds.Tools => ToolsWidget,
+        WidgetIds.Mouse => MouseWidget,
         _ => throw new ArgumentOutOfRangeException(nameof(widgetId), widgetId, "unknown widget"),
     };
 
@@ -447,6 +456,7 @@ public sealed record PulseSettings
         CountdownWidget = NormalizeWidget(CountdownWidget, WidgetSide.Left),
         ClipboardWidget = NormalizeWidget(ClipboardWidget, WidgetSide.Right, enabled: false),
         ToolsWidget = NormalizeWidget(ToolsWidget, WidgetSide.BesideStart),
+        MouseWidget = NormalizeWidget(MouseWidget, WidgetSide.Right),
         YouTube = (YouTube ?? new()).Normalized(),
         Updates = Updates ?? new(),
         Alerts = (Alerts ?? new()).Normalized(),
@@ -508,6 +518,7 @@ public sealed record PulseSettings
         Countdown.Dates.Length > 0 != other.Countdown.Dates.Length > 0 ||
         ClipboardWidget != other.ClipboardWidget ||
         ToolsWidget != other.ToolsWidget ||
+        MouseWidget != other.MouseWidget ||
         !SameMonitors(Monitors, other.Monitors) ||
         Visualizer != other.Visualizer ||
         VisualizerColor != other.VisualizerColor ||

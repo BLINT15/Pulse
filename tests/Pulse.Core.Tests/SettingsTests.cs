@@ -217,7 +217,7 @@ public sealed class SettingsTests : IDisposable
         // The stopwatch joins the left side after the Pomodoro; the countdown too, once it has a date.
         Assert.Equal([WidgetIds.Media, WidgetIds.Pomodoro, WidgetIds.Timer], s.WidgetsOn(WidgetSide.Left));
         Assert.Equal([WidgetIds.Tools], s.WidgetsOn(WidgetSide.BesideStart));
-        Assert.Equal([WidgetIds.Audio, WidgetIds.System, WidgetIds.Clipboard], s.WidgetsOn(WidgetSide.Right));
+        Assert.Equal([WidgetIds.Audio, WidgetIds.System, WidgetIds.Clipboard, WidgetIds.Mouse], s.WidgetsOn(WidgetSide.Right));
         Assert.True(s.WidgetSeparators);
         Assert.Equal(IconStyle.Default, s.IconStyle);
         Assert.True(s.MediaButtons);
@@ -231,7 +231,7 @@ public sealed class SettingsTests : IDisposable
         var moved = s.MoveWidget(WidgetIds.Pomodoro, -1);
 
         Assert.Equal([WidgetIds.Pomodoro, WidgetIds.Media, WidgetIds.Timer], moved.WidgetsOn(WidgetSide.Left));
-        Assert.Equal([WidgetIds.Audio, WidgetIds.System], moved.WidgetsOn(WidgetSide.Right)); // the other sides stay
+        Assert.Equal([WidgetIds.Audio, WidgetIds.System, WidgetIds.Mouse], moved.WidgetsOn(WidgetSide.Right)); // the other sides stay
         Assert.Same(moved, moved.MoveWidget(WidgetIds.Pomodoro, -1)); // already first
         Assert.Same(moved, moved.MoveWidget(WidgetIds.Timer, +1));    // already last
         Assert.True(moved.AffectsTaskbar(s));
@@ -254,7 +254,7 @@ public sealed class SettingsTests : IDisposable
         var moved = s.MoveWidget(WidgetIds.Tools, -1);
 
         Assert.Equal([WidgetIds.Tools, WidgetIds.Media], moved.WidgetsOn(WidgetSide.Left));
-        Assert.Equal([WidgetIds.Audio, WidgetIds.System], moved.WidgetsOn(WidgetSide.Right));
+        Assert.Equal([WidgetIds.Audio, WidgetIds.System, WidgetIds.Mouse], moved.WidgetsOn(WidgetSide.Right));
     }
 
     [Fact]
@@ -262,7 +262,7 @@ public sealed class SettingsTests : IDisposable
     {
         var s = SettingsStore.Deserialize("""{ "widgetOrder": ["SYSTEM", "clock", "media", "system"] }""");
         Assert.Equal([WidgetIds.System, WidgetIds.Media, WidgetIds.Pomodoro, WidgetIds.Timer, WidgetIds.Countdown, WidgetIds.Tools,
-                      WidgetIds.Audio, WidgetIds.Clipboard], s.WidgetOrder);
+                      WidgetIds.Audio, WidgetIds.Clipboard, WidgetIds.Mouse], s.WidgetOrder);
 
         Assert.Equal(WidgetIds.DefaultOrder, SettingsStore.Deserialize("""{ "widgetOrder": null }""").WidgetOrder);
         // An older file has no order: the default one.
@@ -286,7 +286,7 @@ public sealed class SettingsTests : IDisposable
         Assert.Contains("\"mediaButtons\": false", json);
 
         var reloaded = new SettingsStore(FilePath).Current;
-        Assert.Equal([WidgetIds.System, WidgetIds.Audio], reloaded.WidgetsOn(WidgetSide.Right));
+        Assert.Equal([WidgetIds.System, WidgetIds.Audio, WidgetIds.Mouse], reloaded.WidgetsOn(WidgetSide.Right));
         Assert.False(reloaded.WidgetSeparators);
         Assert.Equal(IconStyle.Circle, reloaded.IconStyle);
         Assert.False(reloaded.MediaButtons);
@@ -309,8 +309,29 @@ public sealed class SettingsTests : IDisposable
         var s = SettingsStore.Deserialize("""{ "widgetOrder": ["media", "pomodoro", "tools", "audio", "system", "clipboard"] }""");
 
         Assert.Equal([WidgetIds.Media, WidgetIds.Pomodoro, WidgetIds.Tools, WidgetIds.Audio, WidgetIds.System, WidgetIds.Clipboard,
-                      WidgetIds.Timer, WidgetIds.Countdown], s.WidgetOrder);
+                      WidgetIds.Timer, WidgetIds.Countdown, WidgetIds.Mouse], s.WidgetOrder);
         Assert.Equal([WidgetIds.Media, WidgetIds.Pomodoro, WidgetIds.Timer], s.WidgetsOn(WidgetSide.Left));
+    }
+
+    [Fact]
+    public void The_mouse_battery_sits_at_the_right_end_and_can_be_turned_off()
+    {
+        var s = PulseSettings.Default;
+        Assert.True(s.MouseWidget.Enabled);
+        Assert.Equal(WidgetSide.Right, s.MouseWidget.Side);
+        Assert.Equal(WidgetIds.Mouse, s.WidgetsOn(WidgetSide.Right)[^1]);
+        Assert.Same(s.MouseWidget, s.Widget(WidgetIds.Mouse));
+
+        var off = SettingsStore.Deserialize("""{ "mouseWidget": { "enabled": false, "side": "left", "maxSize": "icon" } }""");
+        Assert.False(off.ShowsWidget(WidgetIds.Mouse));
+        Assert.Equal(WidgetSize.Icon, off.MouseWidget.MaxSize);
+        Assert.True(off.AffectsTaskbar(s));
+        Assert.DoesNotContain(WidgetIds.Mouse, off.WidgetsOn(WidgetSide.Left));
+
+        // A file from before the mouse widget: it is on, and last in the order.
+        var older = SettingsStore.Deserialize("""{ "widgetOrder": ["media", "audio", "system"] }""");
+        Assert.True(older.MouseWidget.Enabled);
+        Assert.Equal(WidgetIds.Mouse, older.WidgetOrder[^1]);
     }
 
     [Fact]

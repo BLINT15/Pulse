@@ -22,6 +22,7 @@ Követelmény: Windows 11, x64.
 - **Pomodoro** (balra): fókusz- és szünetidőzítő, értesítéssel.
 - **Vágólap** (jobbra, alapból kikapcsolva): az utolsó kimásolt szövegek egy kattintásra. Csak a memóriában tárol, és kihagyja a jelszókezelők másolatait.
 - **Eszköztár** (közvetlenül a Start gomb mellett): kis eszközök. Az első a **YouTube-letöltő**: link alapján videó (MP4) vagy csak hang (MP3) a Letöltések mappába. A [yt-dlp](https://github.com/yt-dlp/yt-dlp)-t a Pulse maga tölti le a hivatalos kiadásokból, és ellenőrzőösszeggel ellenőrzi. Az MP3-hoz és a jobb minőségű videóhoz [FFmpeg](https://ffmpeg.org/) kell, a YouTube-hoz [Node.js](https://nodejs.org/) 22+ vagy [Deno](https://deno.com/); a letöltőablak szól, ha valamelyik hiányzik. Csak olyat tölts le, amihez jogod van.
+- **Egér akkumulátora** (jobbra): a Logitech vezeték nélküli egér töltöttsége százalékban, a vevőn keresztül vagy kábelen. 20% alatt sárga, 10% alatt piros; ha az egér alszik vagy ki van kapcsolva, halványan az utolsó érték látszik. Csak akkor jelenik meg, ha egy ilyen egér válaszolt.
 - **Jelzések:** Caps / Num / Scroll Lock és Insert jelző; riasztás, ha a videókártya túl forró, vagy fogy a memória vagy a videómemória.
 - **Több monitor:** minden tálcán megjelenik; monitoronként beállítható, melyik widget látszik.
 - **Kíméletes:** átlagosan jóval 1% alatti processzorhasználat; teljes képernyős játék alatt ritkábban mér. Ha egy widget hibázik, csak az tűnik el, és pár másodperc múlva újraindul.

@@ -18,6 +18,7 @@ using Pulse.Media;
 using Pulse.Media.Audio;
 using Pulse.Sensors;
 using Pulse.Sensors.Fps;
+using Pulse.Sensors.Peripherals;
 using Pulse.Sensors.Providers;
 using Pulse.Taskbar;
 using Pulse.Taskbar.Discovery;
@@ -29,6 +30,7 @@ using Pulse.Widgets.Dates;
 using Pulse.Widgets.Flyouts;
 using Pulse.Widgets.Media;
 using Pulse.Widgets.Osd;
+using Pulse.Widgets.Peripherals;
 using Pulse.Widgets.Pomodoro;
 using Pulse.Widgets.Taskbar;
 using Pulse.Widgets.Theme;
@@ -63,6 +65,9 @@ public partial class App : Application
     private FlyoutController<CountdownFlyout>? _countdownFlyouts;
     private FlyoutController<ClipboardFlyout>? _clipboardFlyouts;
     private FlyoutController<ToolsFlyout>? _toolsFlyouts;
+    private FlyoutController<MouseFlyout>? _mouseFlyouts;
+    private MouseBatteryService? _mouse;
+    private bool _mouseKnown;
     private YouTubeDownloader? _youTube;
     private YouTubeWindow? _youTubeWindow;
     private PomodoroService? _pomodoro;
@@ -154,6 +159,8 @@ public partial class App : Application
         countdown.Reached += item => Dispatcher.BeginInvoke(() => OnCountdownReached(item));
         _countdownFlyouts = new FlyoutController<CountdownFlyout>(
             () => new CountdownFlyout(countdown, ChooseCountdown, () => ShowSettings(SettingsWindow.CountdownPage)));
+        _mouseFlyouts = new FlyoutController<MouseFlyout>(() => new MouseFlyout(_mouse ?? new MouseBatteryService()));
+        Safely("mouse battery", () => ApplyMouse(s));
         var clipboard = _clipboard = new ClipboardHistory(s.Clipboard.MaxItems);
         _clipboardFlyouts = new FlyoutController<ClipboardFlyout>(
             () => new ClipboardFlyout(clipboard, text => _clipboardWatcher?.SetText(text) == true, () => ShowSettings(SettingsWindow.ClipboardPage)));
@@ -206,6 +213,7 @@ public partial class App : Application
             Pomodoro: PomodoroCommand,
             Timer: TimerCommand,
             Countdown: CountdownCommand,
+            Mouse: MouseCommand,
             Alerts: AlertsCommand,
             Clipboard: ClipboardCommand,
             YouTube: YouTubeCommand,
@@ -303,6 +311,8 @@ public partial class App : Application
             modules.Add(Placed(ClipboardWidget.Definition(_clipboard!, a => Dispatcher.BeginInvoke(() => _clipboardFlyouts!.Toggle(a))), s));
         if (s.ToolsWidget.Enabled && monitor.Shows(WidgetIds.Tools) && _toolsFlyouts is not null)
             modules.Add(Placed(ToolsWidget.Definition(_youTube, a => Dispatcher.BeginInvoke(() => _toolsFlyouts.Toggle(a))), s));
+        if (s.ShowsWidget(WidgetIds.Mouse) && monitor.Shows(WidgetIds.Mouse) && _mouse is { State.Known: true } mouse)
+            modules.Add(Placed(MouseWidget.Definition(mouse, a => Dispatcher.BeginInvoke(() => _mouseFlyouts!.Toggle(a))), s));
         if (_spike) modules.Add(SpikeWidget.Definition);
         return modules;
     }
@@ -321,6 +331,7 @@ public partial class App : Application
             "countdown" => "Visszaszámláló",
             "clipboard" => "Vágólap",
             "tools" => "Eszközök",
+            "mouse" => "Egér",
             _ => decision.ModuleId,
         };
         string article = name.Length > 0 && "AÁEÉIÍOÓÖŐUÚÜŰ".Contains(char.ToUpperInvariant(name[0])) ? "Az" : "A";
@@ -379,6 +390,7 @@ public partial class App : Application
         if (now.Fps != old.Fps) _frameRate?.Configure(now.Fps.Enabled, now.Fps.OnlyFullscreen);
         if (now.Updates != old.Updates) _updates?.Configure(now.Updates.Automatic);
         if (now.Clipboard != old.Clipboard || now.ClipboardWidget.Enabled != old.ClipboardWidget.Enabled) Safely("clipboard history", () => ApplyClipboard(now));
+        if (now.MouseWidget.Enabled != old.MouseWidget.Enabled) Safely("mouse battery", () => ApplyMouse(now));
     }
 
     /// <summary>
@@ -399,6 +411,79 @@ public partial class App : Application
             _clipboardWatcher = null;
             _clipboard.Clear();
             Log.Info("Clipboard history: turned off, history cleared");
+        }
+    }
+
+    /// <summary>
+    /// The mouse battery is only read while its widget is enabled: turned off, the receiver is
+    /// closed and nothing is asked of it.
+    /// </summary>
+    private void ApplyMouse(PulseSettings s)
+    {
+        if (s.MouseWidget.Enabled && _mouse is null)
+        {
+            var mouse = _mouse = new MouseBatteryService();
+            mouse.Changed += OnMouseChanged;
+            mouse.Start();
+        }
+        else if (!s.MouseWidget.Enabled && _mouse is not null)
+        {
+            _mouseFlyouts?.Hide();
+            _mouse.Changed -= OnMouseChanged;
+            _mouse.Dispose();
+            _mouse = null;
+            _mouseKnown = false;
+            Log.Info("Mouse battery: turned off");
+        }
+    }
+
+    /// <summary>
+    /// Any thread: the widget joins the taskbars once a mouse has answered (without one nothing
+    /// shows); after that the widget redraws itself.
+    /// </summary>
+    private void OnMouseChanged(MouseBatteryState state)
+    {
+        if (!state.Known) return;
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (_mouseKnown || _mouse?.State.Known != true) return;
+            _mouseKnown = true;
+            Log.Info($"Mouse battery: {state.Name} found, widget added");
+            _manager?.Configure(ModulesFor, "mouse battery found");
+        });
+    }
+
+    /// <summary>
+    /// mouse: the state; mouse refresh: read it now; mouse test &lt;percent&gt; [asleep] [charging]:
+    /// a made-up value to check the looks (mouse test off: back to the real one).
+    /// </summary>
+    private string MouseCommand(string arg)
+    {
+        if (_mouse is not { } mouse) return "mouse: off (settings)";
+        var words = arg.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (words.Length == 0) return mouse.Describe();
+        switch (words[0])
+        {
+            case "refresh":
+                mouse.Refresh();
+                return "reading now; " + mouse.Describe();
+            case "test" when words.Length >= 2 && words[1] == "off":
+                mouse.SetTest(null);
+                return "test value removed; " + mouse.Describe();
+            case "test" when words.Length >= 2 && int.TryParse(words[1], out int percent) && percent is >= 0 and <= 100:
+                bool asleep = words.Contains("asleep");
+                var real = mouse.State;
+                mouse.SetTest(new MouseBatteryState
+                {
+                    Online = !asleep,
+                    Name = real.Name ?? "Teszt egér",
+                    Battery = new BatteryReading(percent, words.Contains("estimated"), words.Contains("charging") ? ChargeState.Charging : ChargeState.Discharging),
+                    ReadAt = asleep ? DateTime.Now.AddMinutes(-42) : DateTime.Now,
+                    Direct = real.Direct,
+                });
+                return mouse.Describe();
+            default:
+                return "usage: mouse [refresh | test <0-100> [asleep] [charging] [estimated] | test off]";
         }
     }
 
@@ -871,6 +956,7 @@ public partial class App : Application
             "countdown" => _countdownFlyouts!.ShowAt,
             "clipboard" => _clipboardFlyouts!.ShowAt,
             "tools" => _toolsFlyouts!.ShowAt,
+            "mouse" => _mouseFlyouts!.ShowAt,
             _ => null,
         };
         if (show is null) return $"{id} has no flyout";
@@ -909,6 +995,7 @@ public partial class App : Application
         _countdownFlyouts?.Hide();
         _clipboardFlyouts?.Hide();
         _toolsFlyouts?.Hide();
+        _mouseFlyouts?.Hide();
     }
 
     protected override void OnExit(ExitEventArgs e)
@@ -926,6 +1013,7 @@ public partial class App : Application
         _pomodoro?.Dispose();
         _timers?.Dispose();
         _countdown?.Dispose();
+        _mouse?.Dispose();
         _clipboardWatcher?.Dispose();
         _youTube?.Dispose(); // stops a running download; its temporary folder goes at the next start
         _updates?.Dispose();
