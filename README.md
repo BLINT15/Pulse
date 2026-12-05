@@ -1,6 +1,6 @@
 # Pulse
 
-Tálcawidgetek Windows 11-re: rendszerfigyelő, lejátszásvezérlő, hangkimenet-váltó, Pomodoro, vágólap-előzmények, egér- és fejhallgató-akkumulátor és egy eszköztár, közvetlenül a tálcán, és kapcsolat a Home Assistanttel. C#, .NET 10, WPF.
+Tálcawidgetek Windows 11-re: rendszerfigyelő, lejátszásvezérlő, hangkimenet-váltó, Pomodoro, vágólap-előzmények, egér- és fejhallgató-akkumulátor és egy eszköztár, közvetlenül a tálcán, és kapcsolat a Home Assistanttel: az otthon eszközei egy tálcapanelen, a gép pedig a Home Assistantben. C#, .NET 10, WPF.
 
 ## Telepítés
 
@@ -24,6 +24,7 @@ Követelmény: Windows 11, x64.
 - **Eszköztár** (közvetlenül a Start gomb mellett): kis eszközök. Az első a **YouTube-letöltő**: link alapján videó (MP4) vagy csak hang (MP3) a Letöltések mappába. A [yt-dlp](https://github.com/yt-dlp/yt-dlp)-t a Pulse maga tölti le a hivatalos kiadásokból, és ellenőrzőösszeggel ellenőrzi. Az MP3-hoz és a jobb minőségű videóhoz [FFmpeg](https://ffmpeg.org/) kell, a YouTube-hoz [Node.js](https://nodejs.org/) 22+ vagy [Deno](https://deno.com/); a letöltőablak szól, ha valamelyik hiányzik. Csak olyat tölts le, amihez jogod van.
 - **Egér akkumulátora** (jobbra): a Logitech vezeték nélküli egér töltöttsége százalékban, a vevőn keresztül vagy kábelen. 20% alatt sárga, 10% alatt piros; ha az egér alszik vagy ki van kapcsolva, halványan az utolsó érték látszik. Csak akkor jelenik meg, ha egy ilyen egér válaszolt.
 - **Fejhallgató akkumulátora** (jobbra): az Audeze Maxwell fejhallgató töltöttsége százalékban, az USB-s vevőjén keresztül. Ugyanazok a színek; kikapcsolva halványan az utolsó érték látszik. Csak akkor jelenik meg, ha a fejhallgató válaszolt.
+- **Otthon** (jobbra): a kiválasztott Home Assistant-eszközök (lámpák, konnektorok, redőnyök, a tévé, jelenetek, érzékelők) egy panelen, élő állapottal; a tálcán az látszik, hány van bekapcsolva. Gyorsbillentyűk is rendelhetők hozzájuk. Részletek lent.
 - **Home Assistant** (alapból kikapcsolva): a Home Assistant MQTT-brokerén keresztül, a [HASS.Agent](https://github.com/LAB02-Research/HASS.Agent) helyett. Részletek lent.
 - **Jelzések:** Caps / Num / Scroll Lock és Insert jelző; riasztás, ha a videókártya túl forró, vagy fogy a memória vagy a videómemória.
 - **Több monitor:** minden tálcán megjelenik; monitoronként beállítható, melyik widget látszik.
@@ -42,6 +43,14 @@ Beállítások → **Home Assistant**. Kell hozzá a Home Assistant MQTT-integr�
 - **Átvétel a HASS.Agentből:** ha a gépen megvannak a HASS.Agent beállításai, egy gombbal átveszi a brokert, az eszköznevet és az azonosítókat. A Home Assistant ugyanazt az eszközt látja: a meglévő gombok és a `hass_agent` integráció értesítési szolgáltatása tovább működik. Amíg a HASS.Agent ugyanazzal az eszköznévvel fut, a Pulse vár. Amit a Pulse nem tud (pl. a HASS.Agent szenzorai), azt a beállításoldal felsorolja, és egy gombbal eltávolítható a Home Assistantből.
 - A broker jelszavát és a tokent a Pulse a Windows adatvédelmével (DPAPI) titkosítva, a beállításoktól külön tárolja (`%APPDATA%\Pulse\secrets.dat`): csak a te felhasználóddal, ezen a gépen olvasható vissza.
 
+### Otthon widget
+
+Beállítások → **Otthon**. A Home Assistant WebSocket API-ját használja: kell hozzá a Home Assistant címe és egy hosszú élettartamú token (Beállítások → Home Assistant → Home Assistant API; a HASS.Agent átvételekor ez is átjön). Az MQTT-kapcsolat nem kell hozzá.
+
+- **Eszközök:** a Home Assistant saját listájából választhatók, területenként, kereshetően (ékezet nélkül is); átnevezhetők és sorba rendezhetők, legfeljebb 24.
+- **A panel:** a lámpa, a konnektor, a tévé kattintásra kapcsol, a jelenet és a szkript elindul; a redőnynek fel / állj / le, a termosztátnak − / + gombja van; az érzékelők, zárak és a többi csak az állapotát mutatja. Minden élőben frissül.
+- **Gyorsbillentyűk:** bármelyik eszközhöz, választható művelettel (be/ki, be, ki, fel, le, állj, futtatás), bárhonnan; utána rövid jelzés a képernyő alján („Nappali lámpa · Ég · 80%”). A HASS.Agent gyorsműveleteinek billentyűi egy gombbal átvehetők.
+
 ## Fejlesztés
 
 Követelmény: .NET 10 SDK.
@@ -50,6 +59,7 @@ Követelmény: .NET 10 SDK.
 .\scripts\build.ps1                                                 # build + egységtesztek
 .\src\Pulse.App\bin\Debug\net10.0-windows10.0.22621.0\Pulse.exe   # indítás (--dev: fejlesztői ablakkal, --hw-render: hardveres renderelés)
 .\scripts\pulsectl.ps1 status                                       # a futó példány vezérlése (a parancsok listája: pulsectl.ps1 help)
+.\src\Pulse.App\bin\Debug\net10.0-windows10.0.22621.0\Pulse.exe --profile C:\proba  # külön beállításokkal és titkokkal (a valódiak érintetlenek)
 .\scripts\perflog.ps1                                               # a 10 percenként naplózott erőforrás-adatok táblázatban
 .\scripts\publish.ps1                                               # Release mappa: artifacts\publish\
 .\scripts\release.ps1 -Version 0.6.1 -Notes jegyzet.md             # kiadás a GitHubra: telepítő, teljes és különbségcsomag

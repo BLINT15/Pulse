@@ -29,6 +29,9 @@ public sealed record HassAgentConfig
 }
 
 /// <summary>The settings after taking over, the secrets to keep, and what was or was not taken over (names, for the user).</summary>
+/// <summary>HASS.Agent's quick actions as home hotkeys, and the ones that could not be taken over (why, for the user).</summary>
+public sealed record HassAgentQuickActions(IReadOnlyList<HomeHotkey> Hotkeys, IReadOnlyList<string> Skipped);
+
 public sealed record HassAgentTakeover(
     HomeAssistantSettings Settings,
     string? MqttPassword,
@@ -75,6 +78,105 @@ public static class HassAgentImport
         var processes = Process.GetProcessesByName("HASS.Agent");
         foreach (var p in processes) p.Dispose();
         return processes.Length > 0;
+    }
+
+    /// <summary>HASS.Agent's quick actions (quickactions.json), or null when there are none.</summary>
+    public static HassAgentQuickActions? ReadQuickActions(string folder)
+    {
+        string path = Path.Combine(folder, "quickactions.json");
+        return File.Exists(path) ? ParseQuickActions(File.ReadAllText(path)) : null;
+    }
+
+    /// <summary>
+    /// The quick actions that had a hotkey, as home hotkeys: "Control, Alt + NumPad1" becomes
+    /// Ctrl+Alt+NumPad1, the domain and entity become an entity id, Toggle/On/Off/Open/Close/Stop
+    /// the matching action. Whether the entity still exists is for the settings page to tell.
+    /// </summary>
+    public static HassAgentQuickActions ParseQuickActions(string json)
+    {
+        var hotkeys = new List<HomeHotkey>();
+        var skipped = new List<string>();
+        foreach (var item in Items(json))
+        {
+            string domain = SnakeCase(Str(item, "Domain"));
+            string entity = Str(item, "Entity").ToLowerInvariant();
+            string id = entity.Contains('.') ? entity : $"{domain}.{entity}";
+            string label = id.Length > 1 ? id : "(üres)";
+            string keyText = Str(item, "HotKey");
+            if (!Bool(item, "HotKeyEnabled") || keyText.Length == 0)
+            {
+                skipped.Add($"{label}: nincs gyorsbillentyűje");
+                continue;
+            }
+            if (HotkeyFrom(keyText) is not { } key)
+            {
+                skipped.Add($"{label}: a(z) „{keyText}” billentyűt a Pulse nem ismeri");
+                continue;
+            }
+            HomeAction? action = Str(item, "Action").ToLowerInvariant() switch
+            {
+                "toggle" => HomeAction.Toggle,
+                "on" => HomeAction.TurnOn,
+                "off" => HomeAction.TurnOff,
+                "open" => HomeAction.Open,
+                "close" => HomeAction.Close,
+                "stop" => HomeAction.Stop,
+                "press" or "activate" or "run" => HomeAction.Run,
+                _ => null,
+            };
+            if (action is not { } a || !HomeActions.For(HaState.DomainOf(id)).Contains(a))
+            {
+                skipped.Add($"{label}: a(z) „{Str(item, "Action")}” műveletet a Pulse nem tudja");
+                continue;
+            }
+            hotkeys.Add(new HomeHotkey { Hotkey = key, EntityId = HaState.IsEntityId(id) ? id : "", Action = a });
+        }
+        return new HassAgentQuickActions(hotkeys, skipped);
+    }
+
+    /// <summary>HASS.Agent writes hotkeys as "Control, Alt + NumPad1" (WinForms key names).</summary>
+    internal static string? HotkeyFrom(string text)
+    {
+        int plus = text.LastIndexOf('+');
+        string keyName = (plus >= 0 ? text[(plus + 1)..] : text).Trim();
+        var parts = new List<string>();
+        foreach (var m in (plus >= 0 ? text[..plus] : "").Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        {
+            string? mod = m.ToLowerInvariant() switch
+            {
+                "control" or "ctrl" => "Ctrl",
+                "alt" => "Alt",
+                "shift" => "Shift",
+                "win" or "lwin" or "rwin" or "windows" => "Win",
+                _ => null,
+            };
+            if (mod is null) return null;
+            parts.Add(mod);
+        }
+        string key = keyName switch
+        {
+            "Return" => "Enter",
+            "Prior" => "PageUp",
+            "Next" => "PageDown",
+            "Back" => "Backspace",
+            "Escape" => "Esc",
+            ['D', >= '0' and <= '9'] => keyName[1..],
+            _ => keyName,
+        };
+        parts.Add(key);
+        return Input.Hotkey.TryParse(string.Join("+", parts), out var hotkey) ? hotkey.Value.ToString() : null;
+    }
+
+    private static string SnakeCase(string name)
+    {
+        var sb = new System.Text.StringBuilder(name.Length + 4);
+        for (int i = 0; i < name.Length; i++)
+        {
+            char c = name[i];
+            if (char.IsUpper(c) && i > 0 && name[i - 1] != '_') sb.Append('_');
+            sb.Append(char.ToLowerInvariant(c));
+        }
+        return sb.ToString();
     }
 
     public static HassAgentConfig Parse(string appSettingsJson, string? commandsJson, string? sensorsJson, string machineName)

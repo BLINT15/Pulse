@@ -30,6 +30,7 @@ using Pulse.Widgets.Audio;
 using Pulse.Widgets.Clipboard;
 using Pulse.Widgets.Dates;
 using Pulse.Widgets.Flyouts;
+using Pulse.Widgets.Home;
 using Pulse.Widgets.Media;
 using Pulse.Widgets.Osd;
 using Pulse.Widgets.Peripherals;
@@ -49,6 +50,7 @@ public partial class App : Application
 {
     private static readonly TimeSpan PerfLogInterval = TimeSpan.FromMinutes(10);
     private const string MicMuteHotkey = "mic-mute";
+    private const string HomeHotkeyPrefix = "home-"; // + the row's index
 
     private Mutex? _singleInstance;
     private SettingsStore? _settings;
@@ -67,12 +69,14 @@ public partial class App : Application
     private FlyoutController<CountdownFlyout>? _countdownFlyouts;
     private FlyoutController<ClipboardFlyout>? _clipboardFlyouts;
     private FlyoutController<ToolsFlyout>? _toolsFlyouts;
+    private FlyoutController<HomeFlyout>? _homeFlyouts;
     private BatterySlot[] _batteries = [];
     private YouTubeDownloader? _youTube;
     private YouTubeWindow? _youTubeWindow;
     private PomodoroService? _pomodoro;
     private TimerService? _timers;
     private CountdownService? _countdown;
+    private string? _profile; // --profile: settings and secrets in this folder
     private ClipboardHistory? _clipboard;
     private ClipboardWatcher? _clipboardWatcher;
     private AlertService? _alerts;
@@ -86,6 +90,8 @@ public partial class App : Application
     private SecretStore? _secrets;
     private ToastPresenter? _toasts;
     private HomeAssistantBridge? _homeAssistant;
+    private HomeService? _home;
+    private int _homeHotkeys; // rows registered as "home-0" … "home-(n-1)"
     private SettingsWindow? _settingsWindow;
     private ControlWindow? _devWindow;
     private Timer? _perfTimer;
@@ -140,7 +146,12 @@ public partial class App : Application
         if (!HasFlag("--hw-render")) RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
         _spike = HasFlag("--spike");
 
-        var settings = _settings = new SettingsStore(SettingsStore.DefaultPath);
+        // --profile <folder>: settings and secrets there instead of %APPDATA%\Pulse (a dev build
+        // tried out next to the real settings must not change them).
+        int profileAt = Array.FindIndex(e.Args, a => string.Equals(a, "--profile", StringComparison.OrdinalIgnoreCase));
+        _profile = profileAt >= 0 && profileAt + 1 < e.Args.Length ? Path.GetFullPath(e.Args[profileAt + 1]) : null;
+        if (_profile is not null) Directory.CreateDirectory(_profile);
+        var settings = _settings = new SettingsStore(_profile is null ? SettingsStore.DefaultPath : Path.Combine(_profile, "settings.json"));
         var s = settings.Current;
         Log.Info($"Settings: {settings.FilePath} ({settings.LoadedFrom})");
 
@@ -235,6 +246,7 @@ public partial class App : Application
             Update: UpdateCommand,
             Fps: FpsCommand,
             HomeAssistant: HomeAssistantCommand,
+            Home: HomeCommand,
             GameMode: arg =>
             {
                 if (_gameMode is null) return "game mode: not running";
@@ -273,7 +285,7 @@ public partial class App : Application
 
         Safely("home assistant", () =>
         {
-            _secrets = new SecretStore(SecretStore.DefaultPath);
+            _secrets = new SecretStore(_profile is null ? SecretStore.DefaultPath : Path.Combine(_profile, "secrets.dat"));
             _toasts = new ToastPresenter(_updates?.AppId);
             var bridge = _homeAssistant = new HomeAssistantBridge(new HomeAssistantSources(
                 settings, _secrets, audio, sensors, media,
@@ -283,6 +295,18 @@ public partial class App : Application
             _systemEvents.Suspending += bridge.Suspend;
             _systemEvents.Resumed += bridge.Resume;
             bridge.Apply(s.HomeAssistant);
+        });
+
+        Safely("home", () =>
+        {
+            var home = _home = new HomeService();
+            _homeFlyouts = new FlyoutController<HomeFlyout>(() => new HomeFlyout(home, () => ShowSettings(SettingsWindow.HomePage)));
+            if (_secrets is { } secrets)
+                secrets.Changed += name =>
+                {
+                    if (name == SecretStore.HomeAssistantToken) Dispatcher.BeginInvoke(() => Safely("home", () => ConfigureHome(settings.Current)));
+                };
+            ConfigureHome(s);
         });
 
         if (HasFlag("--dev")) ShowDeveloperWindow();
@@ -341,6 +365,8 @@ public partial class App : Application
             modules.Add(Placed(ClipboardWidget.Definition(_clipboard!, a => Dispatcher.BeginInvoke(() => _clipboardFlyouts!.Toggle(a))), s));
         if (s.ToolsWidget.Enabled && monitor.Shows(WidgetIds.Tools) && _toolsFlyouts is not null)
             modules.Add(Placed(ToolsWidget.Definition(_youTube, a => Dispatcher.BeginInvoke(() => _toolsFlyouts.Toggle(a))), s));
+        if (s.ShowsWidget(WidgetIds.Home) && monitor.Shows(WidgetIds.Home) && _home is not null && _homeFlyouts is not null)
+            modules.Add(Placed(HomeWidget.Definition(_home, a => Dispatcher.BeginInvoke(() => _homeFlyouts.Toggle(a))), s));
         foreach (var battery in _batteries)
             if (s.ShowsWidget(battery.Look.Id) && monitor.Shows(battery.Look.Id) && battery.Module() is { } module)
                 modules.Add(Placed(module, s));
@@ -364,6 +390,7 @@ public partial class App : Application
             "tools" => "Eszközök",
             "mouse" => "Egér",
             "headset" => "Fejhallgató",
+            "home" => "Otthon",
             _ => decision.ModuleId,
         };
         string article = name.Length > 0 && "AÁEÉIÍOÓÖŐUÚÜŰ".Contains(char.ToUpperInvariant(name[0])) ? "Az" : "A";
@@ -427,6 +454,9 @@ public partial class App : Application
                 Safely(battery.Look.LogName.ToLowerInvariant() + " battery", () => battery.Apply(now.Widget(battery.Look.Id).Enabled));
         if (now.HomeAssistant != old.HomeAssistant || now.Audio.HiddenOutputs != old.Audio.HiddenOutputs)
             Safely("home assistant", () => _homeAssistant?.Apply(now.HomeAssistant));
+        if (now.Home != old.Home || now.HomeAssistant.Url != old.HomeAssistant.Url || now.HomeWidget.Enabled != old.HomeWidget.Enabled)
+            Safely("home", () => ConfigureHome(now));
+        if (now.Home.Hotkeys != old.Home.Hotkeys) Safely("hotkeys", () => ApplyHomeHotkeys(now));
     }
 
     // ---- home assistant --------------------------------------------------------------------
@@ -466,6 +496,123 @@ public partial class App : Application
                 return "usage: home-assistant [retry | leftovers | notify-test]";
         }
         return ha.Describe();
+    }
+
+    // ---- home widget ---------------------------------------------------------------------------
+
+    /// <summary>
+    /// What the home service follows: the panel's entities (while the widget is on) and the
+    /// hotkeys', at Home Assistant's address with the stored token.
+    /// </summary>
+    private void ConfigureHome(PulseSettings s)
+    {
+        if (_home is null) return;
+        var home = s.HomeWidget.Enabled ? s.Home : s.Home with { Tiles = [] };
+        _home.Configure(home, s.HomeAssistant.Url, _secrets?.Get(SecretStore.HomeAssistantToken));
+    }
+
+    /// <summary>The home hotkeys: one per row that has a key and an entity, named by the row's index.</summary>
+    private void ApplyHomeHotkeys(PulseSettings s)
+    {
+        if (_hotkeys is null) return;
+        var rows = s.Home.Hotkeys;
+        for (int i = 0; i < rows.Length; i++)
+        {
+            var row = rows[i];
+            Hotkey? key = null;
+            if (row.Hotkey.Length > 0 && row.EntityId.Length > 0)
+            {
+                if (Hotkey.TryParse(row.Hotkey, out var parsed)) key = parsed;
+                else Log.Warn($"Settings: home hotkey '{row.Hotkey}' is not valid; not registered");
+            }
+            _hotkeys.Set(HomeHotkeyPrefix + i, key, () => RunHomeHotkey(row));
+        }
+        for (int i = rows.Length; i < _homeHotkeys; i++) _hotkeys.Set(HomeHotkeyPrefix + i, null, () => { });
+        _homeHotkeys = rows.Length;
+    }
+
+    /// <summary>Main UI thread: a home hotkey was pressed; does its action and, if wanted, says what happened.</summary>
+    private void RunHomeHotkey(HomeHotkey row)
+    {
+        if (_home is not { } home) return;
+        _ = RunHomeHotkeyAsync(home, row);
+    }
+
+    private async Task RunHomeHotkeyAsync(HomeService home, HomeHotkey row)
+    {
+        string id = row.EntityId, domain = HaState.DomainOf(id);
+        var before = home.StateOf(id);
+        string name = _settings?.Current.Home.Tiles.FirstOrDefault(t => t.EntityId == id) is { Name.Length: > 0 } tile ? tile.Name : before?.Name ?? id;
+        bool note = _settings?.Current.Home.HotkeyIndicator == true;
+
+        // The new state comes as an event shortly after the call's answer.
+        var changed = new TaskCompletionSource<HaState?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnChanged(HomeSnapshot _)
+        {
+            if (home.StateOf(id) is { } now && !ReferenceEquals(now, before)) changed.TrySetResult(now);
+        }
+        home.Changed += OnChanged;
+        try
+        {
+            string? error = await home.RunAsync(id, row.Action);
+            if (error is not null)
+            {
+                Log.Warn($"Home hotkey {row.Hotkey}: {row.Action} {id} failed ({error})");
+                if (note) ShowHomeNote(new OsdContent(HomeGlyphs.For(domain, before), OsdTone.Critical, name, "nem sikerült"));
+                return;
+            }
+            if (!note) return;
+            var after = await changed.Task.WaitAsync(TimeSpan.FromSeconds(2)).ContinueWith(t => t.IsCompletedSuccessfully ? t.Result : home.StateOf(id), TaskScheduler.Default);
+            string state = row.Action == HomeAction.Run || after is null ? HomeActions.Label(row.Action, domain) : HomeText.State(after);
+            if (state.Length == 0) state = HomeActions.Label(row.Action, domain);
+            ShowHomeNote(new OsdContent(HomeGlyphs.For(domain, after ?? before), HomeText.IsOn(after) ? OsdTone.Accent : OsdTone.Neutral, name, state));
+        }
+        finally { home.Changed -= OnChanged; }
+    }
+
+    private void ShowHomeNote(OsdContent content)
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(() => ShowHomeNote(content));
+            return;
+        }
+        if (_osd is not null) Log.Debug("Home note: " + _osd.Show(content));
+    }
+
+    /// <summary>
+    /// Control pipe: home [retry | list | run &lt;entity&gt; &lt;action&gt; | hotkey &lt;row&gt;]. The last two
+    /// really switch things: only for tests against a test Home Assistant.
+    /// </summary>
+    private string HomeCommand(string arg)
+    {
+        if (_home is not { } home) return "home: not running";
+        var parts = arg.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        switch (parts.FirstOrDefault() ?? "")
+        {
+            case "":
+                return home.Describe();
+            case "retry":
+                home.Retry();
+                return "retrying";
+            case "list":
+                try
+                {
+                    var list = home.ListEntitiesAsync().WaitAsync(TimeSpan.FromSeconds(15)).GetAwaiter().GetResult();
+                    return $"{list.Count} entities\n" + string.Join("\n", list.Take(60).Select(e => $"  {e.EntityId} | {e.Name} | {e.Area} | {e.State}"));
+                }
+                catch (Exception ex) { return $"list failed: {ex.Message}"; }
+            case "run" when parts.Length == 3 && Enum.TryParse<HomeAction>(parts[2], ignoreCase: true, out var action):
+                string? error = home.RunAsync(parts[1], action).WaitAsync(TimeSpan.FromSeconds(15)).GetAwaiter().GetResult();
+                return error ?? "ok";
+            case "hotkey" when parts.Length == 2 && int.TryParse(parts[1], out int row):
+                var rows = _settings?.Current.Home.Hotkeys ?? [];
+                if (row < 0 || row >= rows.Length) return $"no hotkey row {row}";
+                Dispatcher.BeginInvoke(() => RunHomeHotkey(rows[row]));
+                return $"hotkey row {row}: {rows[row].Action} {rows[row].EntityId}";
+            default:
+                return "usage: home [retry | list | run <entity> <action> | hotkey <row>]";
+        }
     }
 
     /// <summary>
@@ -852,7 +999,14 @@ public partial class App : Application
         if (wanted && _osd is not null) Log.Debug("Lock keys: " + _osd.Show(OsdContent.ForLockKey(key, on)));
     }
 
+    /// <summary>All hotkeys: the microphone's first, so it wins a clash with a home row.</summary>
     private void ApplyHotkeys(PulseSettings s)
+    {
+        ApplyMicHotkey(s);
+        ApplyHomeHotkeys(s);
+    }
+
+    private void ApplyMicHotkey(PulseSettings s)
     {
         if (_hotkeys is null) return;
         string text = s.Audio.MicMuteHotkey;
@@ -915,7 +1069,9 @@ public partial class App : Application
             RestartForUpdate: RestartForUpdate,
             HomeAssistant: _homeAssistant,
             Secrets: _secrets,
-            TestNotification: () => Log.Info("Settings: " + HomeAssistantCommand("notify-test"))));
+            TestNotification: () => Log.Info("Settings: " + HomeAssistantCommand("notify-test")),
+            Home: _home,
+            HomeHotkeyProblem: row => _hotkeys?.Problem(HomeHotkeyPrefix + row)));
         _settingsWindow.Closed += (_, _) => _settingsWindow = null;
         _settingsWindow.ShowPage(page);
         _settingsWindow.Show();
@@ -961,6 +1117,7 @@ public partial class App : Application
             "countdown" => _countdownFlyouts!.ShowAt,
             "clipboard" => _clipboardFlyouts!.ShowAt,
             "tools" => _toolsFlyouts!.ShowAt,
+            "home" => _homeFlyouts is { } homeFlyouts ? homeFlyouts.ShowAt : null,
             "mouse" or "headset" => _batteries.First(b => b.Look.Id == id).ShowAt,
             _ => null,
         };
@@ -1000,6 +1157,7 @@ public partial class App : Application
         _countdownFlyouts?.Hide();
         _clipboardFlyouts?.Hide();
         _toolsFlyouts?.Hide();
+        _homeFlyouts?.Hide();
         foreach (var battery in _batteries) battery.Hide();
     }
 
@@ -1010,6 +1168,8 @@ public partial class App : Application
         // "offline" to Home Assistant while the network is surely still there.
         try { _homeAssistant?.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(3)); }
         catch (Exception ex) { Log.Warn($"Home Assistant: stopping failed ({ex.Message})"); }
+        try { _home?.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(3)); }
+        catch (Exception ex) { Log.Warn($"Home: stopping failed ({ex.Message})"); }
         _tray?.Dispose();
         _control?.Dispose();
         _hotkeys?.Dispose();

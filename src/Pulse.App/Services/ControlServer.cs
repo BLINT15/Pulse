@@ -36,7 +36,8 @@ internal sealed record ControlHooks(
     Func<string, string> YouTube,
     Func<string, string> Update,
     Func<string, string> Fps,
-    Func<string, string> HomeAssistant);
+    Func<string, string> HomeAssistant,
+    Func<string, string> Home);
 
 /// <summary>
 /// Local control channel (named pipe, current user only) so the app can be driven from a
@@ -197,6 +198,11 @@ internal sealed partial class ControlServer : IDisposable
                     System.Windows.Threading.DispatcherPriority.Normal, CancellationToken.None, TimeSpan.FromSeconds(5));
             case "home-assistant" or "ha":
                 return _hooks.HomeAssistant(arg);
+            case "home":
+                // home, home list, home run light.kitchen toggle, home hotkey 0: the rest of the line.
+                return _hooks.Home(string.Join(' ', parts.Skip(1)).ToLowerInvariant());
+            case "home-flyout":
+                return ShowFlyout("home", arg);
             case "fps":
                 return _hooks.Fps(string.Join(' ', parts.Skip(1)).ToLowerInvariant());
             case "cpu-metric":
@@ -303,7 +309,7 @@ internal sealed partial class ControlServer : IDisposable
             default:
                 return "commands: ping | status | perf [threads|memory|gc] | sensors | cpu-metric [utility|time] | flyout [taskbar#] | " +
                        "media-flyout [taskbar#] | audio-flyout [taskbar#] | pomodoro-flyout [taskbar#] | clipboard-flyout [taskbar#] | tools-flyout [taskbar#] | flyout-hide | " +
-                       "pomodoro [start|pause|toggle|skip|reset] | timer [toggle|sw|sw-reset|lap|t|t-reset|set|start|add <length>|mode stopwatch|timer] | countdown [test] | mouse|headset [refresh|test <0-100> [asleep] [charging]|test off] | mouse-flyout|headset-flyout [taskbar#] | alerts [test <kind>] | clipboard [pause|resume|clear] | youtube [open [url]|get <url> video|audio [quality] [folder]|cancel <id>|retry <id>|clear|update] | fps [target <pid>|auto|diag on|off] | home-assistant|ha [retry|leftovers|notify-test] | audio | audio-default i | audio-volume 0-100 | mic-toggle | " +
+                       "pomodoro [start|pause|toggle|skip|reset] | timer [toggle|sw|sw-reset|lap|t|t-reset|set|start|add <length>|mode stopwatch|timer] | countdown [test] | mouse|headset [refresh|test <0-100> [asleep] [charging]|test off] | mouse-flyout|headset-flyout [taskbar#] | alerts [test <kind>] | clipboard [pause|resume|clear] | youtube [open [url]|get <url> video|audio [quality] [folder]|cancel <id>|retry <id>|clear|update] | fps [target <pid>|auto|diag on|off] | home-assistant|ha [retry|leftovers|notify-test] | home [retry|list|run <entity> <action>|hotkey <row>] | home-flyout [taskbar#] | audio | audio-default i | audio-volume 0-100 | mic-toggle | " +
                        "fault <widget> post|render|apply | faults | game-mode [on|off|auto] | settings [page#] | settings-get | settings-set path json | autostart [on|off] | update [check|restart] | media | media-toggle | media-next | media-prev | media-seek s | viz | " +
                        "viz-force [on|off] | viz-device-change | keys | osd [caps|num|scroll|insert|mic] [taskbar#] | rebuild | reprobe | freeze-taskbar [s] | freeze-main [s] | exit";
         }

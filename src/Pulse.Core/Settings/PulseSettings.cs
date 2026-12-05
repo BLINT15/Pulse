@@ -37,17 +37,19 @@ public static class WidgetIds
     public const string Countdown = "countdown";
     public const string Mouse = "mouse";
     public const string Headset = "headset";
+    public const string Home = "home";
 
-    public static IReadOnlyList<string> All { get; } = [System, Media, Audio, Pomodoro, Timer, Countdown, Clipboard, Tools, Mouse, Headset];
+    public static IReadOnlyList<string> All { get; } = [System, Media, Audio, Pomodoro, Timer, Countdown, Clipboard, Tools, Mouse, Headset, Home];
 
     /// <summary>
     /// The order of the widgets before anyone changes it, left to right within each side. It matches
     /// the layout of the versions before the order could be set: media then Pomodoro on the left,
     /// the toolbar then the clipboard beside Start, audio, system, clipboard on the right. The stopwatch
     /// and the countdown came later: on the left, after the Pomodoro (an older list gets them at its end).
-    /// The mouse and the headset battery came last: at the right end, next to the corner of the taskbar.
+    /// The mouse and the headset battery came next: at the right end, next to the corner of the taskbar.
+    /// The home widget is the newest: on the right, before the audio widget (an older list gets it at its end).
     /// </summary>
-    public static IReadOnlyList<string> DefaultOrder { get; } = [Media, Pomodoro, Timer, Countdown, Tools, Audio, System, Clipboard, Mouse, Headset];
+    public static IReadOnlyList<string> DefaultOrder { get; } = [Media, Pomodoro, Timer, Countdown, Tools, Home, Audio, System, Clipboard, Mouse, Headset];
 }
 
 /// <summary>One taskbar widget: shown or not, on which side of the taskbar icons, and how big at most.</summary>
@@ -349,6 +351,12 @@ public sealed record PulseSettings
     /// </summary>
     public WidgetSettings HeadsetWidget { get; init; } = new() { Side = WidgetSide.Right };
 
+    /// <summary>
+    /// The home widget (Home Assistant entities on a panel). On a taskbar only once the panel has an
+    /// entity and Home Assistant's address is set (see <see cref="ShowsWidget"/>).
+    /// </summary>
+    public WidgetSettings HomeWidget { get; init; } = new() { Side = WidgetSide.Right };
+
     public YouTubeSettings YouTube { get; init; } = new();
 
     public UpdateSettings Updates { get; init; } = new();
@@ -417,6 +425,9 @@ public sealed record PulseSettings
     /// <summary>The connection to Home Assistant (off until set up).</summary>
     public HomeAssistantSettings HomeAssistant { get; init; } = new();
 
+    /// <summary>The home widget's entities and hotkeys.</summary>
+    public HomeSettings Home { get; init; } = new();
+
     public static PulseSettings Default { get; } = new();
 
     public MonitorSettings Monitor(string monitorName) =>
@@ -442,6 +453,7 @@ public sealed record PulseSettings
         WidgetIds.Tools => ToolsWidget,
         WidgetIds.Mouse => MouseWidget,
         WidgetIds.Headset => HeadsetWidget,
+        WidgetIds.Home => HomeWidget,
         _ => throw new ArgumentOutOfRangeException(nameof(widgetId), widgetId, "unknown widget"),
     };
 
@@ -469,6 +481,7 @@ public sealed record PulseSettings
         ToolsWidget = NormalizeWidget(ToolsWidget, WidgetSide.BesideStart),
         MouseWidget = NormalizeWidget(MouseWidget, WidgetSide.Right),
         HeadsetWidget = NormalizeWidget(HeadsetWidget, WidgetSide.Right),
+        HomeWidget = NormalizeWidget(HomeWidget, WidgetSide.Right),
         YouTube = (YouTube ?? new()).Normalized(),
         Updates = Updates ?? new(),
         Alerts = (Alerts ?? new()).Normalized(),
@@ -478,6 +491,7 @@ public sealed record PulseSettings
         Clipboard = (Clipboard ?? new()).Normalized(),
         Fps = Fps ?? new(),
         HomeAssistant = (HomeAssistant ?? new()).Normalized(),
+        Home = (Home ?? new()).Normalized(),
         WidgetOrder = NormalizeOrder(WidgetOrder),
         IconStyle = Enum.IsDefined(IconStyle) ? IconStyle : IconStyle.Default,
     };
@@ -490,11 +504,19 @@ public sealed record PulseSettings
     }
 
     /// <summary>
-    /// The widget is on the taskbars (where a monitor does not leave it out): it is enabled, and the
-    /// countdown also needs a date to count down to.
+    /// The widget is on the taskbars (where a monitor does not leave it out): it is enabled, the
+    /// countdown also needs a date to count down to, the home widget an entity and Home Assistant's address.
     /// </summary>
     public bool ShowsWidget(string widgetId) =>
-        Widget(widgetId).Enabled && (widgetId != WidgetIds.Countdown || Countdown.Dates.Length > 0);
+        Widget(widgetId).Enabled && widgetId switch
+        {
+            WidgetIds.Countdown => Countdown.Dates.Length > 0,
+            WidgetIds.Home => HasHomePanel,
+            _ => true,
+        };
+
+    /// <summary>The home panel has something to show: an entity, and Home Assistant's address to reach it.</summary>
+    public bool HasHomePanel => Home.Tiles.Length > 0 && HomeAssistant.Url.Length > 0;
 
     /// <summary>
     /// The widgets of one side the taskbar shows, left to right (see <see cref="ShowsWidget"/>).
@@ -533,6 +555,8 @@ public sealed record PulseSettings
         ToolsWidget != other.ToolsWidget ||
         MouseWidget != other.MouseWidget ||
         HeadsetWidget != other.HeadsetWidget ||
+        HomeWidget != other.HomeWidget ||
+        HasHomePanel != other.HasHomePanel ||
         !SameMonitors(Monitors, other.Monitors) ||
         Visualizer != other.Visualizer ||
         VisualizerColor != other.VisualizerColor ||

@@ -207,8 +207,9 @@ internal sealed partial class SettingsWindow
 
         var content = new StackPanel();
         content.Children.Add(Text("Cím és token", 14, FontWeights.Normal));
-        content.Children.Add(Secondary("Az értesítések gombjaihoz kell: a gombnyomás eseményként is megérkezik a Home Assistantbe (hass_agent_notifications), " +
-                                       "ahogy a HASS.Agentnél. Token: Home Assistant → a profilod → Biztonság → Hosszú élettartamú hozzáférési tokenek."));
+        content.Children.Add(Secondary("Az Otthon widgethez és az értesítések gombjaihoz kell: a widget ezen át látja és kapcsolja az eszközöket, " +
+                                       "a gombnyomás pedig eseményként megérkezik a Home Assistantbe (hass_agent_notifications), ahogy a HASS.Agentnél. " +
+                                       "Token: Home Assistant → a profilod → Biztonság → Hosszú élettartamú hozzáférési tokenek."));
         content.Children.Add(Field("Cím", url));
         content.Children.Add(Field(hasToken ? "Token (mentve)" : "Token", token));
         content.Children.Add(save);

@@ -205,12 +205,15 @@ public sealed class MqttClient : IAsyncDisposable
     }
 
     /// <summary>
-    /// Sends PINGREQ when nothing went out for half the keep-alive time, and gives up on a broker
-    /// that sent nothing (not even a PINGRESP) for one and a half times it.
+    /// Sends PINGREQ when nothing went out, or nothing came in, for half the keep-alive time, and
+    /// gives up on a broker that sent nothing (not even a PINGRESP) for one and a half times it.
+    /// Publishing alone keeps the broker content but gets no answer (QoS 0), so a busy client
+    /// must ask too: otherwise it took a quiet broker for a dead one.
     /// </summary>
     private async Task KeepAliveLoopAsync()
     {
         long keepAlive = Math.Max(2, (int)_options.KeepAliveSeconds) * 1000L;
+        long lastPing = Environment.TickCount64;
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(Math.Clamp(keepAlive / 4, 250, 5000)));
         try
         {
@@ -222,8 +225,11 @@ public sealed class MqttClient : IAsyncDisposable
                     Close("no answer from the broker");
                     return;
                 }
-                if (now - Volatile.Read(ref _lastSent) >= keepAlive / 2)
+                bool quietOut = now - Volatile.Read(ref _lastSent) >= keepAlive / 2;
+                bool quietIn = now - Volatile.Read(ref _lastReceived) >= keepAlive / 2 && now - lastPing >= keepAlive / 2;
+                if (quietOut || quietIn)
                 {
+                    lastPing = now;
                     try { await WriteAsync(MqttPacket.PingReq(), _cts.Token).ConfigureAwait(false); }
                     catch (IOException) { return; }
                 }

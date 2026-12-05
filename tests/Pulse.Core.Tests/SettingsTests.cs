@@ -262,7 +262,7 @@ public sealed class SettingsTests : IDisposable
     {
         var s = SettingsStore.Deserialize("""{ "widgetOrder": ["SYSTEM", "clock", "media", "system"] }""");
         Assert.Equal([WidgetIds.System, WidgetIds.Media, WidgetIds.Pomodoro, WidgetIds.Timer, WidgetIds.Countdown, WidgetIds.Tools,
-                      WidgetIds.Audio, WidgetIds.Clipboard, WidgetIds.Mouse, WidgetIds.Headset], s.WidgetOrder);
+                      WidgetIds.Home, WidgetIds.Audio, WidgetIds.Clipboard, WidgetIds.Mouse, WidgetIds.Headset], s.WidgetOrder);
 
         Assert.Equal(WidgetIds.DefaultOrder, SettingsStore.Deserialize("""{ "widgetOrder": null }""").WidgetOrder);
         // An older file has no order: the default one.
@@ -309,7 +309,7 @@ public sealed class SettingsTests : IDisposable
         var s = SettingsStore.Deserialize("""{ "widgetOrder": ["media", "pomodoro", "tools", "audio", "system", "clipboard"] }""");
 
         Assert.Equal([WidgetIds.Media, WidgetIds.Pomodoro, WidgetIds.Tools, WidgetIds.Audio, WidgetIds.System, WidgetIds.Clipboard,
-                      WidgetIds.Timer, WidgetIds.Countdown, WidgetIds.Mouse, WidgetIds.Headset], s.WidgetOrder);
+                      WidgetIds.Timer, WidgetIds.Countdown, WidgetIds.Home, WidgetIds.Mouse, WidgetIds.Headset], s.WidgetOrder);
         Assert.Equal([WidgetIds.Media, WidgetIds.Pomodoro, WidgetIds.Timer], s.WidgetsOn(WidgetSide.Left));
     }
 

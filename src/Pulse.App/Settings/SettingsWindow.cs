@@ -33,7 +33,9 @@ internal sealed record SettingsServices(
     Action RestartForUpdate,
     HomeAssistantBridge? HomeAssistant,
     Pulse.Core.Security.SecretStore? Secrets,
-    Action TestNotification);
+    Action TestNotification,
+    Pulse.Core.Home.HomeService? Home,
+    Func<int, string?> HomeHotkeyProblem);
 
 /// <summary>
 /// Pulse's settings, in the look of Windows 11 Settings (the built-in Fluent theme, Mica).
@@ -52,6 +54,7 @@ internal sealed partial class SettingsWindow : Window
     public const int CountdownPage = 8;
     public const int ClipboardPage = 9;
     public const int HomeAssistantPage = 10;
+    public const int HomePage = 11;
 
     private readonly SettingsServices _services;
     private readonly ListBox _nav = new();
@@ -86,6 +89,7 @@ internal sealed partial class SettingsWindow : Window
             ("\uEC92", "Visszaszámláló", BuildCountdown),
             ("\uE77F", "Vágólap", BuildClipboard),
             ("\uE80F", "Home Assistant", BuildHomeAssistant),
+            ("\uEA80", "Otthon", BuildHome),
             ("\uE946", "Névjegy és napló", BuildAbout),
         ];
 
@@ -279,7 +283,7 @@ internal sealed partial class SettingsWindow : Window
         panel.Children.Add(Note("A „bal oldal” a tálca bal szélére, „a Start mellett” közvetlenül a Start gomb elé (az ikonokkal együtt mozog), " +
                                 "a „jobb oldal” az ikonok mögé, a tálcasarok mellé kerül. " +
                                 "Ha szűkös a hely, előbb a hang-, az időzítő-, aztán a Pomodoro-, majd a rendszerwidget megy kisebbre; a fejhallgató, az egér, a vágólap és az eszköztár ikonja, " +
-                                "a visszaszámláló és a médiawidget marad legtovább."));
+                                "a visszaszámláló és a médiawidget marad legtovább. Az Otthon widget a rendszerwidget előtt megy kisebbre."));
 
         panel.Children.Add(WidgetCard("\uE9D9", "Rendszer", "Processzor, videókártya, memória és hálózat.",
             s => s.SystemWidget, (s, w) => s with { SystemWidget = w }));
@@ -298,6 +302,10 @@ internal sealed partial class SettingsWindow : Window
             s => s.ClipboardWidget, (s, w) => s with { ClipboardWidget = w }));
         panel.Children.Add(WidgetCard("\uE90F", "Eszközök", "Kis eszközök egy kattintásra; elsőként a YouTube-letöltő (videó vagy MP3).",
             s => s.ToolsWidget, (s, w) => s with { ToolsWidget = w }));
+        panel.Children.Add(WidgetCard("\uE80F", "Otthon",
+            "A Home Assistant lámpái, konnektorai, redőnyei és a tévé egy panelen, élő állapottal; az eszközöket az Otthon oldalon választod ki. " +
+            "Az első eszköz után jelenik meg.",
+            s => s.HomeWidget, (s, w) => s with { HomeWidget = w }));
         panel.Children.Add(WidgetCard("\uE962", "Egér akkumulátora",
             "A Logitech vezeték nélküli egér töltöttsége százalékban; 20% alatt sárga, 10% alatt piros, ha az egér alszik, halványan az utolsó érték. " +
             "Csak akkor jelenik meg, ha egy ilyen egér válaszolt. Kikapcsolva a Pulse nem kérdezi az egeret.",
@@ -381,7 +389,9 @@ internal sealed partial class SettingsWindow : Window
 
         // Microphone hotkey: click the box, press the keys.
         var problem = Note("", critical: true);
-        var box = HotkeyBox(a.MicMuteHotkey, problem);
+        void MicProblem(TextBlock p) => ShowHotkeyProblem(p, Current.Audio.MicMuteHotkey, _services.MicHotkeyProblem());
+        var box = HotkeyBox(() => Current.Audio.MicMuteHotkey,
+            key => Change(s => s with { Audio = s.Audio with { MicMuteHotkey = key } }), problem, MicProblem);
         var clear = Button("Törlés", () =>
         {
             Change(s => s with { Audio = s.Audio with { MicMuteHotkey = "" } });
@@ -391,7 +401,7 @@ internal sealed partial class SettingsWindow : Window
         var hotkeyRow = new StackPanel { Orientation = Orientation.Horizontal };
         hotkeyRow.Children.Add(box);
         hotkeyRow.Children.Add(clear);
-        ShowHotkeyProblem(problem, a.MicMuteHotkey);
+        MicProblem(problem);
         panel.Children.Add(Card("\uE720", "Mikrofon némítása gyorsbillentyűvel",
             "Bárhol működik, a hívásokban is. Kattints a mezőbe, és nyomd le az új kombinációt; Esc: mégse.", hotkeyRow, below: problem));
 
@@ -797,6 +807,7 @@ internal sealed partial class SettingsWindow : Window
         WidgetIds.Tools => ("\uE90F", "Eszközök"),
         WidgetIds.Mouse => ("\uE962", "Egér"),
         WidgetIds.Headset => ("\uE95B", "Fejhallgató"),
+        WidgetIds.Home => ("\uE80F", "Otthon"),
         _ => ("\uE75B", id),
     };
 
@@ -971,7 +982,7 @@ internal sealed partial class SettingsWindow : Window
                      (WidgetIds.System, "Rendszer"), (WidgetIds.Media, "Média"), (WidgetIds.Audio, "Hang"),
                      (WidgetIds.Pomodoro, "Pomodoro"), (WidgetIds.Timer, "Időzítő"), (WidgetIds.Countdown, "Visszaszámláló"),
                      (WidgetIds.Clipboard, "Vágólap"), (WidgetIds.Tools, "Eszközök"), (WidgetIds.Mouse, "Egér"),
-                     (WidgetIds.Headset, "Fejhallgató"),
+                     (WidgetIds.Headset, "Fejhallgató"), (WidgetIds.Home, "Otthon"),
                  })
         {
             bool globallyOn = Current.Widget(id).Enabled;
@@ -1164,11 +1175,15 @@ internal sealed partial class SettingsWindow : Window
 
     // ---- hotkey recording -----------------------------------------------------------------
 
-    private TextBox HotkeyBox(string current, TextBlock problem)
+    /// <summary>A box that records a key combination: click it, press the keys; Esc: cancel.</summary>
+    /// <param name="current">The stored combination (shown when the box is left).</param>
+    /// <param name="save">Stores a new combination.</param>
+    /// <param name="showProblem">Fills in (or hides) <paramref name="problem"/> after the box is left.</param>
+    private TextBox HotkeyBox(Func<string> current, Action<string> save, TextBlock problem, Action<TextBlock> showProblem)
     {
         var box = new TextBox
         {
-            Text = Display(current),
+            Text = Display(current()),
             IsReadOnly = true,
             IsReadOnlyCaretVisible = false,
             MinWidth = 220,
@@ -1184,8 +1199,8 @@ internal sealed partial class SettingsWindow : Window
         box.LostKeyboardFocus += (_, _) =>
         {
             _services.SuspendHotkeys(false);
-            box.Text = Display(Current.Audio.MicMuteHotkey);
-            ShowHotkeyProblem(problem, Current.Audio.MicMuteHotkey);
+            box.Text = Display(current());
+            showProblem(problem);
         };
         box.PreviewKeyDown += (_, e) =>
         {
@@ -1216,7 +1231,7 @@ internal sealed partial class SettingsWindow : Window
                 problem.Text = $"A Ctrl+Alt egyben AltGr: a {Display(hotkey.ToString())} a(z) „{typed}” karaktert írja be, ezért nem lehet gyorsbillentyű. Tegyél mellé Shiftet, vagy válassz mást.";
                 return;
             }
-            Change(s => s with { Audio = s.Audio with { MicMuteHotkey = hotkey.ToString() } });
+            save(hotkey.ToString());
             problem.Text = "";
             // Done: leaving the box registers the new hotkey.
             Keyboard.ClearFocus();
@@ -1224,11 +1239,12 @@ internal sealed partial class SettingsWindow : Window
         return box;
     }
 
-    private void ShowHotkeyProblem(TextBlock problem, string hotkey)
+    /// <param name="registered">Why the registered hotkey does not work, or null.</param>
+    private static void ShowHotkeyProblem(TextBlock problem, string hotkey, string? registered)
     {
         string? text = string.IsNullOrWhiteSpace(hotkey) ? null
             : !Hotkey.TryParse(hotkey, out _) ? $"A „{hotkey}” nem érvényes billentyűkombináció."
-            : _services.MicHotkeyProblem();
+            : registered;
         problem.Text = text ?? "";
         problem.Visibility = text is null ? Visibility.Collapsed : Visibility.Visible;
     }

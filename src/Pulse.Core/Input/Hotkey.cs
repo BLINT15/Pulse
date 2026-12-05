@@ -17,6 +17,7 @@ public readonly record struct Hotkey(HotkeyModifiers Modifiers, int VirtualKey)
 {
     private static readonly (string Name, int Vk)[] Named =
     [
+        ("Enter", 0x0D), ("Backspace", 0x08), ("Tab", 0x09), ("Esc", 0x1B),
         ("Space", 0x20), ("PageUp", 0x21), ("PageDown", 0x22), ("End", 0x23), ("Home", 0x24),
         ("Left", 0x25), ("Up", 0x26), ("Right", 0x27), ("Down", 0x28),
         ("Insert", 0x2D), ("Delete", 0x2E), ("Pause", 0x13), ("ScrollLock", 0x91),

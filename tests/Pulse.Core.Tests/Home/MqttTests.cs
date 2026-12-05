@@ -192,6 +192,23 @@ public class MqttClientTests
         await Wait.Until(() => broker.Pings >= 1, "a PINGREQ within the keep-alive time", 4000);
         Assert.True(client.IsConnected);
     }
+
+    [Fact]
+    public async Task A_client_that_keeps_publishing_still_pings_and_stays_connected()
+    {
+        // Publishing every 200 ms never leaves the connection idle, and a QoS 0 publish gets no
+        // answer: without a ping the broker would seem silent after 3 s (1.5 x keep-alive).
+        await using var broker = new FakeBroker();
+        await using var client = await MqttClient.ConnectAsync(Options(broker, keepAlive: 2), default);
+        var until = Environment.TickCount64 + 4500;
+        while (Environment.TickCount64 < until)
+        {
+            await client.PublishAsync(MqttMessage.Of("pc/cpu", "42", retain: false));
+            await Task.Delay(200);
+        }
+        Assert.True(broker.Pings >= 1, "no PINGREQ while publishing");
+        Assert.True(client.IsConnected, client.Completion.IsCompleted ? client.Completion.Result : "");
+    }
 }
 
 public class MqttSessionTests
