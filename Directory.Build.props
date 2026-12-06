@@ -8,7 +8,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Deterministic>true</Deterministic>
     <!-- scripts\release.ps1 overrides it with the release's version. -->
-    <Version>0.12.1</Version>
+    <Version>0.12.2</Version>
     <Company>Pulse</Company>
     <Product>Pulse</Product>
   </PropertyGroup>
