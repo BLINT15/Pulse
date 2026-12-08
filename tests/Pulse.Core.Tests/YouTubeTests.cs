@@ -245,6 +245,183 @@ public sealed class YouTubeTests
     [InlineData("", false)]
     public void Only_web_links_can_be_downloaded(string text, bool ok) => Assert.Equal(ok, VideoLinks.IsWebLink(text));
 
+    // ---- TikTok and Instagram ----
+
+    [Theory]
+    [InlineData("nézd: https://www.tiktok.com/@some.user_1/video/7212345678901234567?is_from_webapp=1 jó",
+        "https://www.tiktok.com/@some.user_1/video/7212345678901234567?is_from_webapp=1")]
+    [InlineData("https://vm.tiktok.com/ZMabcDEF1/", "https://vm.tiktok.com/ZMabcDEF1/")]
+    [InlineData("https://vt.tiktok.com/ZSxyz123/", "https://vt.tiktok.com/ZSxyz123/")]
+    [InlineData("https://www.tiktok.com/t/ZTabc123/", "https://www.tiktok.com/t/ZTabc123/")]
+    [InlineData("https://tiktok.com/@user/photo/7212345678901234567", "https://tiktok.com/@user/photo/7212345678901234567")]
+    [InlineData("https://www.instagram.com/reel/C1a2B3c4D5e/?igsh=abc", "https://www.instagram.com/reel/C1a2B3c4D5e/?igsh=abc")]
+    [InlineData("https://instagram.com/reels/C1a2B3c4D5e/", "https://instagram.com/reels/C1a2B3c4D5e/")]
+    [InlineData("\"https://www.instagram.com/p/C1a2B3c4D5e/\"", "https://www.instagram.com/p/C1a2B3c4D5e/")]
+    [InlineData("https://www.instagram.com/some.account/reel/C1a2B3c4D5e/", "https://www.instagram.com/some.account/reel/C1a2B3c4D5e/")]
+    [InlineData("https://youtu.be/aqz-KE-bpKQ", "https://youtu.be/aqz-KE-bpKQ")]
+    public void Finds_video_links_of_the_known_sites(string text, string link) => Assert.Equal(link, VideoLinks.FindVideo(text));
+
+    [Theory]
+    [InlineData("https://www.tiktok.com/@some.user")] // a profile, not a video
+    [InlineData("https://www.instagram.com/some.account/")]
+    [InlineData("https://www.instagram.com/explore/tags/cats/")]
+    [InlineData("just some text")]
+    [InlineData(null)]
+    public void Profiles_and_other_text_are_not_video_links(string? text) => Assert.Null(VideoLinks.FindVideo(text));
+
+    [Fact]
+    public void The_earliest_video_link_in_the_text_wins()
+    {
+        const string text = "first https://vm.tiktok.com/ZMabcDEF1/ then https://youtu.be/aqz-KE-bpKQ";
+        Assert.Equal("https://vm.tiktok.com/ZMabcDEF1/", VideoLinks.FindVideo(text));
+    }
+
+    [Theory]
+    [InlineData("https://www.youtube.com/watch?v=aqz-KE-bpKQ", VideoSite.YouTube)]
+    [InlineData("https://youtu.be/aqz-KE-bpKQ", VideoSite.YouTube)]
+    [InlineData("https://music.youtube.com/watch?v=aqz-KE-bpKQ", VideoSite.YouTube)]
+    [InlineData("https://vm.tiktok.com/ZMabcDEF1/", VideoSite.TikTok)]
+    [InlineData("https://www.tiktok.com/@u/video/1", VideoSite.TikTok)]
+    [InlineData("https://www.instagram.com/reel/C1a2B3c4D5e/", VideoSite.Instagram)]
+    [InlineData("https://vimeo.com/76979871", VideoSite.Other)]
+    [InlineData("https://notyoutube.com/watch?v=aqz-KE-bpKQ", VideoSite.Other)]
+    [InlineData("not a link", VideoSite.Other)]
+    public void Knows_the_site_by_its_host(string url, VideoSite site) => Assert.Equal(site, VideoLinks.SiteOf(url));
+
+    [Theory]
+    [InlineData("https://tiktok.com/@u/video/7212345678901234567?lang=hu", "https://www.tiktok.com/@u/video/7212345678901234567?lang=hu")]
+    [InlineData("https://m.tiktok.com/@u/video/7212345678901234567", "https://www.tiktok.com/@u/video/7212345678901234567")]
+    [InlineData("https://www.tiktok.com/@u/video/7212345678901234567", "https://www.tiktok.com/@u/video/7212345678901234567")]
+    [InlineData("https://vm.tiktok.com/ZMabcDEF1/", "https://vm.tiktok.com/ZMabcDEF1/")]
+    [InlineData(" https://www.instagram.com/reel/C1a2B3c4D5e/ ", "https://www.instagram.com/reel/C1a2B3c4D5e/")]
+    [InlineData("--exec=calc", "--exec=calc")]
+    public void TikTok_links_get_the_host_yt_dlp_expects(string url, string expected) => Assert.Equal(expected, VideoLinks.Normalize(url));
+
+    [Fact]
+    public void Tiktok_and_instagram_files_are_named_after_the_account_and_the_post()
+    {
+        var tikTok = YtDlpCommand.Build(Request(DownloadKind.Video) with { Url = "https://tiktok.com/@u/video/7212345678901234567" }, @"C:\temp\1", AllTools);
+        Assert.Equal("%(uploader,creator|TikTok)s - %(title).60s [%(id)s].%(ext)s", After(tikTok, "-o"));
+        Assert.Equal("https://www.tiktok.com/@u/video/7212345678901234567", tikTok[^1]);
+
+        var instagram = YtDlpCommand.Build(Request(DownloadKind.Audio) with { Url = "https://www.instagram.com/reel/C1a2B3c4D5e/" }, @"C:\temp\1", AllTools);
+        Assert.StartsWith("%(channel,uploader_id,uploader|Instagram)s - ", After(instagram, "-o"));
+
+        var youTube = YtDlpCommand.Build(Request(DownloadKind.Video), @"C:\temp\1", AllTools);
+        Assert.Equal("%(title)s.%(ext)s", After(youTube, "-o"));
+    }
+
+    [Fact]
+    public void Instagram_never_falls_back_to_a_file_without_sound()
+    {
+        var instagram = Request(DownloadKind.Video) with { Url = "https://www.instagram.com/reel/C1a2B3c4D5e/" };
+        Assert.Equal("bv*+ba/b[acodec!=none]", After(YtDlpCommand.Build(instagram, @"C:\temp\1", AllTools), "-f"));
+        Assert.Equal("bv*+ba/b[acodec!=none]", After(YtDlpCommand.Build(instagram with { Quality = VideoQuality.Original }, @"C:\temp\1", AllTools), "-f"));
+        Assert.Equal("b[ext=mp4][acodec!=none]/b[acodec!=none]", After(YtDlpCommand.Build(instagram, @"C:\temp\1", NoTools), "-f"));
+        Assert.Equal("ba/b[acodec!=none]", After(YtDlpCommand.Build(instagram with { Kind = DownloadKind.Audio }, @"C:\temp\1", AllTools), "-f"));
+
+        // Other sites keep their plain fallbacks.
+        Assert.Equal("bv*+ba/b", After(YtDlpCommand.Build(Request(DownloadKind.Video), @"C:\temp\1", AllTools), "-f"));
+    }
+
+    [Fact]
+    public void A_login_goes_to_yt_dlp_only_when_given()
+    {
+        var with = YtDlpCommand.Build(Request(DownloadKind.Video) with { Url = "https://www.instagram.com/reel/C1a2B3c4D5e/" },
+            @"C:\temp\1", AllTools, @"C:\temp\1\cookies.txt");
+        Assert.Equal(@"C:\temp\1\cookies.txt", After(with, "--cookies"));
+        Assert.DoesNotContain("--cookies", YtDlpCommand.Build(Request(DownloadKind.Video), @"C:\temp\1", AllTools));
+    }
+
+    // ---- the Instagram login (cookies.txt) ----
+
+    private const string CookiesTxt =
+        "# Netscape HTTP Cookie File\r\n" +
+        "# This file was generated by an extension\r\n" +
+        "\r\n" +
+        ".instagram.com\tTRUE\t/\tTRUE\t1830000000\tcsrftoken\tabc123\r\n" +
+        "#HttpOnly_.instagram.com\tTRUE\t/\tTRUE\t1830000000\tsessionid\t12345%3Asecret%3A27\r\n" +
+        "www.instagram.com\tFALSE\t/\tTRUE\t0\tig_nrcb\t1\r\n" +
+        ".google.com\tTRUE\t/\tTRUE\t1830000000\tSID\tother-site-login\r\n" +
+        "#HttpOnly_.notinstagram.com\tTRUE\t/\tTRUE\t1830000000\tsessionid\tfake\r\n" +
+        "garbage line\r\n";
+
+    [Fact]
+    public void Only_the_instagram_cookies_are_kept()
+    {
+        var login = InstagramCookies.Parse(CookiesTxt)!;
+
+        Assert.Equal(3, login.Count);
+        Assert.True(login.HasSession);
+        Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(1830000000), login.SessionExpires);
+        Assert.StartsWith(InstagramCookies.Header + "\n", login.Text);
+        Assert.Contains("#HttpOnly_.instagram.com\tTRUE\t/\tTRUE\t1830000000\tsessionid\t12345%3Asecret%3A27", login.Text);
+        Assert.DoesNotContain("google", login.Text);
+        Assert.DoesNotContain("notinstagram", login.Text);
+        Assert.DoesNotContain("\r", login.Text);
+    }
+
+    [Fact]
+    public void Cookies_without_a_session_are_recognised()
+    {
+        var login = InstagramCookies.Parse(".instagram.com\tTRUE\t/\tTRUE\t1830000000\tcsrftoken\tabc123\n")!;
+        Assert.False(login.HasSession);
+        Assert.Null(login.SessionExpires);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("[{\"domain\": \".instagram.com\", \"name\": \"sessionid\"}]")] // a JSON export: not this format
+    [InlineData(".google.com\tTRUE\t/\tTRUE\t1830000000\tSID\tx\n")]
+    public void Files_without_instagram_cookies_give_nothing(string? text) => Assert.Null(InstagramCookies.Parse(text));
+
+    [Theory]
+    [InlineData("instagram.com", true)]
+    [InlineData(".instagram.com", true)]
+    [InlineData("www.instagram.com", true)]
+    [InlineData("i.instagram.com", true)]
+    [InlineData("notinstagram.com", false)]
+    [InlineData("instagram.com.evil.example", false)]
+    public void Knows_instagram_cookie_domains(string domain, bool ok) => Assert.Equal(ok, InstagramCookies.IsInstagram(domain));
+
+    [Fact]
+    public void Tiktok_and_instagram_errors_are_explained_in_hungarian()
+    {
+        Assert.StartsWith("Az Instagram ezt a videót hang nélkül adta ki", JobProgress.ExplainError(
+            "[Instagram] C1a2B3c4D5e: Requested format is not available. Use --list-formats for a list of available formats"));
+        Assert.StartsWith("Ezt az Instagram csak bejelentkezve adja ki", JobProgress.ExplainError(
+            "[Instagram] C1a2B3c4D5e: Requested content is not available, rate-limit reached or login required. Use --cookies, --cookies-from-browser, --username and --password, --netrc-cmd, or --netrc (instagram) to provide account credentials"));
+        Assert.StartsWith("Ezt az Instagram csak bejelentkezve adja ki", JobProgress.ExplainError(
+            "[Instagram] C1a2B3c4D5e: Instagram sent an empty media response. Check if this post is accessible in your browser without being logged-in."));
+        Assert.Equal("Ebben a posztban nincs videó (például csak képekből áll).", JobProgress.ExplainError("[Instagram] C1a2B3c4D5e: There is no video in this post"));
+        Assert.StartsWith("Ez a TikTok-poszt képekből áll", JobProgress.ExplainError("Unsupported URL: https://www.tiktok.com/@u/photo/7212345678901234567"));
+        Assert.StartsWith("Ez a TikTok-videó korhatáros", JobProgress.ExplainError(
+            "[TikTok] 7212345678901234567: This post may not be comfortable for some audiences. Log in for access. Use --cookies-from-browser or --cookies for the authentication."));
+        Assert.Equal("Ez a TikTok-videó privát.", JobProgress.ExplainError(
+            "[TikTok] 7212345678901234567: You do not have permission to view this post. Log into an account that has access."));
+        Assert.StartsWith("A TikTok erről az internetkapcsolatról", JobProgress.ExplainError("[TikTok] 7212345678901234567: Your IP address is blocked from accessing this post"));
+        Assert.StartsWith("A YouTube gépi letöltésnek nézte", JobProgress.ExplainError(
+            "[youtube] aqz-KE-bpKQ: Sign in to confirm you're not a bot. Use --cookies-from-browser or --cookies for the authentication."));
+        Assert.StartsWith("Ezt az oldal csak bejelentkezve adja ki", JobProgress.ExplainError("[vimeo] 1: This video requires login. Use --cookies-from-browser or --cookies for the authentication."));
+    }
+
+    private const string Instagram401 = "[Instagram] C1a2B3c4D5e: Video info extraction failed: HTTP Error 401: Unauthorized";
+
+    [Fact]
+    public void A_rejected_instagram_login_says_to_load_new_cookies()
+    {
+        // Instagram answers 401 to the cookies that were sent...
+        Assert.Equal(JobProgress.InstagramLoginRejected, JobProgress.ExplainFailure(Instagram401, usedLogin: true, loginRejected: false));
+        // ...or yt-dlp warned that they are no longer valid, whatever the error was.
+        Assert.Equal(JobProgress.InstagramLoginRejected, JobProgress.ExplainFailure("[Instagram] C1a2B3c4D5e: Requested format is not available", usedLogin: true, loginRejected: true));
+        // Without a login a 401 means the post needs one.
+        Assert.StartsWith("Ezt az Instagram csak bejelentkezve adja ki", JobProgress.ExplainFailure(Instagram401, usedLogin: false, loginRejected: false));
+        // Other sites and other errors go through ExplainError.
+        Assert.Equal("Ez a videó privát.", JobProgress.ExplainFailure("[youtube] abc: Private video. Sign in", usedLogin: true, loginRejected: false));
+        Assert.Equal("A yt-dlp hibával állt le.", JobProgress.ExplainFailure(null, usedLogin: true, loginRejected: false));
+    }
+
     // ---- checksum list of a release ----
 
     [Fact]

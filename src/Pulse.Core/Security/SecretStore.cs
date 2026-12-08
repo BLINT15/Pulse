@@ -14,6 +14,7 @@ public sealed unsafe partial class SecretStore
 {
     public const string MqttPassword = "homeAssistant.mqttPassword";
     public const string HomeAssistantToken = "homeAssistant.token";
+    public const string InstagramCookies = "downloader.instagramCookies";
 
     private static readonly byte[] Entropy = "Pulse.SecretStore.v1"u8.ToArray();
     private readonly object _gate = new();

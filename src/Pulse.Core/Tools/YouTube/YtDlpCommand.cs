@@ -31,8 +31,13 @@ public static class YtDlpCommand
     };
 
     /// <param name="tempDirectory">Intermediate files (parts, separate video and audio) go here; only the result reaches the target folder.</param>
-    public static IReadOnlyList<string> Build(DownloadRequest request, string tempDirectory, ToolPaths tools)
+    /// <param name="cookiesFile">A cookies.txt for a site that needs a login (Instagram); it lives in the temporary folder.</param>
+    public static IReadOnlyList<string> Build(DownloadRequest request, string tempDirectory, ToolPaths tools, string? cookiesFile = null)
     {
+        var site = VideoLinks.SiteOf(request.Url);
+        // Instagram gives some posts out without their sound (logged out, mostly): a silent video
+        // must not pass as the download, so its single-file fallbacks need an audio track.
+        string Audible(string selector) => site == VideoSite.Instagram ? selector + "[acodec!=none]" : selector;
         var a = new List<string>
         {
             "--ignore-config",   // a yt-dlp config of the user's own must not change what Pulse gets
@@ -42,7 +47,7 @@ public static class YtDlpCommand
             "--trim-filenames", "180",
             "-P", "home:" + request.Folder,
             "-P", "temp:" + tempDirectory,
-            "-o", "%(title)s.%(ext)s",
+            "-o", OutputTemplate(site),
             "--no-simulate",
             "--print", "video:" + Marker + "title|%(title)s",
             "--print", "after_move:" + Marker + "file|%(filepath)s",
@@ -60,28 +65,45 @@ public static class YtDlpCommand
             a.Add("--js-runtimes");
             a.Add(js);
         }
+        if (cookiesFile is not null)
+        {
+            a.Add("--cookies");
+            a.Add(cookiesFile);
+        }
 
         if (request.Kind == DownloadKind.Audio)
         {
-            a.AddRange(["-f", "ba/b", "-x", "--audio-format", "mp3", "--audio-quality", "0", "--embed-metadata"]);
+            a.AddRange(["-f", "ba/" + Audible("b"), "-x", "--audio-format", "mp3", "--audio-quality", "0", "--embed-metadata"]);
             if (tools.FfmpegDirectory is not null) a.Add("--embed-thumbnail");
         }
         else if (tools.FfmpegDirectory is null)
         {
             // Without FFmpeg nothing can be merged: only the ready-made files (usually 360p).
-            a.AddRange(["-f", "b[ext=mp4]/b"]);
+            a.AddRange(["-f", Audible("b[ext=mp4]") + "/" + Audible("b")]);
         }
         else if (request.Quality == VideoQuality.Original)
         {
-            a.AddRange(["-f", "bv*+ba/b", "--merge-output-format", "mkv"]);
+            a.AddRange(["-f", "bv*+ba/" + Audible("b"), "--merge-output-format", "mkv"]);
         }
         else
         {
-            a.AddRange(["-f", "bv*+ba/b", "-S", $"res:{HeightOf(request.Quality)},vcodec:h264,acodec:aac", "--merge-output-format", "mp4"]);
+            a.AddRange(["-f", "bv*+ba/" + Audible("b"), "-S", $"res:{HeightOf(request.Quality)},vcodec:h264,acodec:aac", "--merge-output-format", "mp4"]);
         }
 
         a.Add("--"); // whatever the link looks like, it is never read as an option
-        a.Add(request.Url);
+        a.Add(VideoLinks.Normalize(request.Url));
         return a;
     }
+
+    /// <summary>
+    /// The file name. A YouTube title is a title; on TikTok and Instagram the "title" is the
+    /// caption (hashtags, emoji, often long or empty), so the account comes first, the caption is
+    /// cut short and the post id keeps two posts of one account apart.
+    /// </summary>
+    public static string OutputTemplate(VideoSite site) => site switch
+    {
+        VideoSite.TikTok => "%(uploader,creator|TikTok)s - %(title).60s [%(id)s].%(ext)s",
+        VideoSite.Instagram => "%(channel,uploader_id,uploader|Instagram)s - %(description,title).60s [%(id)s].%(ext)s",
+        _ => "%(title)s.%(ext)s",
+    };
 }

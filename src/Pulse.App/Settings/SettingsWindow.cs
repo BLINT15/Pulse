@@ -305,7 +305,7 @@ internal sealed partial class SettingsWindow : Window
             s => s.CountdownWidget, (s, w) => s with { CountdownWidget = w }));
         panel.Children.Add(WidgetCard("\uE77F", "Vágólap", "A legutóbb kimásolt szövegek egy kattintásra. Kikapcsolva a Pulse nem figyeli a vágólapot.",
             s => s.ClipboardWidget, (s, w) => s with { ClipboardWidget = w }));
-        panel.Children.Add(WidgetCard("\uE90F", "Eszközök", "Kis eszközök egy kattintásra; elsőként a YouTube-letöltő (videó vagy MP3).",
+        panel.Children.Add(WidgetCard("\uE90F", "Eszközök", "Kis eszközök egy kattintásra; elsőként a videóletöltő (YouTube, TikTok, Instagram; videó vagy MP3).",
             s => s.ToolsWidget, (s, w) => s with { ToolsWidget = w }));
         panel.Children.Add(WidgetCard("\uE80F", "Otthon",
             "A Home Assistant lámpái, konnektorai, redőnyei és a tévé egy panelen, élő állapottal; az eszközöket az Otthon oldalon választod ki. " +

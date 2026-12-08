@@ -166,11 +166,52 @@ public static class JobProgress
             _ => "Letöltés",
         };
 
+    public const string InstagramLoginRejected =
+        "Az Instagram nem fogadta el a bejelentkezést (lejárt, vagy közben kijelentkeztél a böngészőben): tölts be új cookies.txt-t a letöltő ablakban.";
+
+    /// <summary>
+    /// The error line of a failed job. A rejected Instagram login comes first: yt-dlp warns that the
+    /// cookies are no longer valid, or Instagram answers 401 although a login was sent.
+    /// </summary>
+    public static string ExplainFailure(string? message, bool usedLogin, bool loginRejected)
+    {
+        if (loginRejected) return InstagramLoginRejected;
+        if (usedLogin && message is not null && message.StartsWith("[Instagram", StringComparison.OrdinalIgnoreCase)
+            && (message.Contains("HTTP Error 401", StringComparison.OrdinalIgnoreCase) || message.Contains("Unauthorized", StringComparison.OrdinalIgnoreCase)))
+            return InstagramLoginRejected;
+        return ExplainError(message);
+    }
+
     /// <summary>A Hungarian line for a failed download: the known cases in plain words, the rest as yt-dlp said it.</summary>
     public static string ExplainError(string? message)
     {
         if (string.IsNullOrWhiteSpace(message)) return "A yt-dlp hibával állt le.";
         string m = message;
+        bool Has(string text) => m.Contains(text, StringComparison.OrdinalIgnoreCase);
+        bool instagram = m.StartsWith("[Instagram", StringComparison.OrdinalIgnoreCase);
+        bool tikTok = m.StartsWith("[TikTok", StringComparison.OrdinalIgnoreCase) || m.StartsWith("[vm.tiktok", StringComparison.OrdinalIgnoreCase);
+
+        // TikTok and Instagram first: their messages share words with the general ones below.
+        if (Has("Unsupported URL") && Has("tiktok.com/") && Has("/photo/"))
+            return "Ez a TikTok-poszt képekből áll, nem videó; ilyet a Pulse nem tölt le.";
+        if (Has("There is no video in this post") || Has("No video formats found"))
+            return "Ebben a posztban nincs videó (például csak képekből áll).";
+        if (instagram && (Has("Restricted Video") || Has("--cookies") || Has("log in") || Has("logged-in") || Has("rate-limit") || Has("empty media response")
+            || Has("HTTP Error 401") || Has("Unauthorized")))
+            return "Ezt az Instagram csak bejelentkezve adja ki: állítsd be az Instagram-bejelentkezést a letöltő ablakban. (Ha be vagy jelentkezve: privát poszt, amit a fiókod nem lát, vagy az Instagram épp korlátoz; később újra lehet próbálni.)";
+        if (instagram && Has("Requested format is not available"))
+            return "Az Instagram ezt a videót hang nélkül adta ki (bejelentkezés nélkül így szokott): állítsd be az Instagram-bejelentkezést a letöltő ablakban.";
+        if (tikTok && Has("not be comfortable for some audiences"))
+            return "Ez a TikTok-videó korhatáros: csak bejelentkezve érhető el.";
+        if (tikTok && (Has("permission to view this post") || Has("private")))
+            return "Ez a TikTok-videó privát.";
+        if (tikTok && Has("IP address is blocked"))
+            return "A TikTok erről az internetkapcsolatról nem engedi letölteni ezt a videót.";
+        if (tikTok && (Has("requiring login") || Has("--cookies")))
+            return "Ezt a TikTok csak bejelentkezve adja ki.";
+        if (Has("not a bot"))
+            return "A YouTube gépi letöltésnek nézte; később újra lehet próbálni.";
+
         if (m.Contains("is not a valid URL", StringComparison.OrdinalIgnoreCase) || m.Contains("Unsupported URL", StringComparison.OrdinalIgnoreCase))
             return "Ez a link nem tölthető le (nem videó, vagy nem támogatott oldal).";
         if (m.Contains("Private video", StringComparison.OrdinalIgnoreCase)) return "Ez a videó privát.";
@@ -183,6 +224,8 @@ public static class JobProgress
             return "A videó még nem indult el.";
         if (m.Contains("ffmpeg", StringComparison.OrdinalIgnoreCase) && m.Contains("not found", StringComparison.OrdinalIgnoreCase))
             return "Ehhez FFmpeg kell, de nem található.";
+        if (Has("--cookies"))
+            return "Ezt az oldal csak bejelentkezve adja ki; a Pulse bejelentkezés nélkül tölt le.";
         // "[youtube] abc: Some message" -> "Some message"
         int colon = m.StartsWith('[') ? m.IndexOf(": ", StringComparison.Ordinal) : -1;
         return colon > 0 ? m[(colon + 2)..] : m;

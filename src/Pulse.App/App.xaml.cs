@@ -195,11 +195,13 @@ public partial class App : Application
         {
             var youTube = _youTube = new YouTubeDownloader(new YtDlpInstaller());
             youTube.Finished += job => Dispatcher.BeginInvoke(() => OnDownloadFinished(job));
+            // The Instagram login goes to yt-dlp for Instagram links only.
+            youTube.CookiesFor = site => site == VideoSite.Instagram ? _secrets?.Get(SecretStore.InstagramCookies) : null;
             _ = Task.Run(youTube.CleanUpOldWork);
             // The toolbar: one tile per tool; a new tool is one more line here.
             _toolsFlyouts = new FlyoutController<ToolsFlyout>(() => new ToolsFlyout(
             [
-                new ToolTile("\uE896", "YouTube", () => DownloadStatus(youTube), () => ShowYouTube(), youTube),
+                new ToolTile("\uE896", "Letöltő", () => DownloadStatus(youTube), () => ShowYouTube(), youTube),
             ]));
         });
 
@@ -856,13 +858,13 @@ public partial class App : Application
         return pending > 1 ? $"{p * 100:0}% · {pending} db" : $"{p * 100:0}%";
     }
 
-    /// <summary>Opens (or brings forward) the YouTube downloader; a link given here fills the link box.</summary>
+    /// <summary>Opens (or brings forward) the video downloader; a link given here fills the link box.</summary>
     private void ShowYouTube(string? url = null)
     {
         if (_settings is null || _youTube is null) return;
         if (_youTubeWindow is not { IsLoaded: true })
         {
-            _youTubeWindow = new YouTubeWindow(_settings, _youTube);
+            _youTubeWindow = new YouTubeWindow(_settings, _youTube, _secrets);
             _youTubeWindow.Closed += (_, _) => _youTubeWindow = null;
             _youTubeWindow.Show();
             Log.Info("YouTube window opened");
@@ -940,7 +942,14 @@ public partial class App : Application
             default:
                 return usage;
         }
-        return _youTube.Describe();
+        var login = InstagramCookies.Parse(_secrets?.Get(SecretStore.InstagramCookies));
+        string instagram = login switch
+        {
+            null => "none",
+            { HasSession: false } => $"{login.Count} cookies without a session",
+            _ => $"yes, {login.Count} cookies, session until {login.SessionExpires?.LocalDateTime.ToString("yyyy-MM-dd") ?? "browser close"}",
+        };
+        return _youTube.Describe() + $"; instagram login: {instagram}";
     }
 
     /// <summary>

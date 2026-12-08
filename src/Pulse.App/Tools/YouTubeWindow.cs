@@ -8,6 +8,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Pulse.Core;
+using Pulse.Core.Security;
 using Pulse.Core.Settings;
 using Pulse.Core.Tools.YouTube;
 using Pulse.Sensors;
@@ -15,7 +16,8 @@ using Pulse.Sensors;
 namespace Pulse.App.Tools;
 
 /// <summary>
-/// The YouTube downloader: paste a link, choose video (MP4) or audio only (MP3), download. The
+/// The video downloader (YouTube, TikTok, Instagram and whatever else yt-dlp knows): paste a
+/// link, choose video (MP4) or audio only (MP3), download. The
 /// downloads run in <see cref="YouTubeDownloader"/>, so closing the window does not stop them
 /// (the toolbar icon shows the progress, and a notification says when one is ready).
 /// </summary>
@@ -34,6 +36,9 @@ internal sealed class YouTubeWindow : Window
     private readonly SettingsStore _store;
     private readonly YouTubeDownloader _downloader;
     private readonly YtDlpInstaller _installer;
+    private readonly SecretStore? _secrets;
+    private readonly TextBlock _instagram, _instagramHelp;
+    private readonly Button _instagramRemove;
     private readonly TextBox _url;
     private readonly RadioButton _video, _audio;
     private readonly ComboBox _quality;
@@ -43,20 +48,22 @@ internal sealed class YouTubeWindow : Window
     private readonly Dictionary<long, JobRow> _rows = [];
     private int _scheduled;
 
-    public YouTubeWindow(SettingsStore store, YouTubeDownloader downloader)
+    /// <param name="secrets">Where the Instagram login is kept; null hides the login row.</param>
+    public YouTubeWindow(SettingsStore store, YouTubeDownloader downloader, SecretStore? secrets)
     {
         _store = store;
         _downloader = downloader;
         _installer = downloader.Installer;
+        _secrets = secrets;
         ThemeMode = store.Current.Theme switch
         {
             ThemeChoice.Light => ThemeMode.Light,
             ThemeChoice.Dark => ThemeMode.Dark,
             _ => ThemeMode.System,
         };
-        Title = "Pulse – YouTube-letöltő";
+        Title = "Pulse – Videóletöltő";
         Width = 580;
-        Height = 660;
+        Height = 720;
         MinWidth = 460;
         MinHeight = 440;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
@@ -67,6 +74,8 @@ internal sealed class YouTubeWindow : Window
 
         // ---- the link and the choices ----
         var linkLabel = Text("A videó linkje", 13, FontWeights.SemiBold);
+        var sites = Secondary("YouTube, TikTok vagy Instagram (Reels, poszt); sok más oldal linkje is működhet.");
+        sites.Margin = new Thickness(0, 2, 0, 0);
         _url = new TextBox { FontSize = 14, Margin = new Thickness(0, 6, 0, 0) };
         _url.TextChanged += (_, _) => UpdateButton();
         _url.KeyDown += (_, e) =>
@@ -111,6 +120,29 @@ internal sealed class YouTubeWindow : Window
         folderRow.Children.Add(folderLabel);
         folderRow.Children.Add(_folder);
 
+        // ---- the Instagram login (cookies exported from the browser) ----
+        _instagram = Secondary("");
+        _instagram.VerticalAlignment = VerticalAlignment.Center;
+        _instagram.Margin = new Thickness(0);
+        var instagramLoad = Button("cookies.txt betöltése…", ImportInstagramCookies);
+        instagramLoad.Margin = new Thickness(10, 0, 0, 0);
+        _instagramRemove = Button("Eltávolítás", RemoveInstagramCookies);
+        _instagramRemove.Margin = new Thickness(6, 0, 0, 0);
+        _instagramRemove.ToolTip = "A Pulse elfelejti a betöltött sütiket (az Instagramon nem jelentkeztet ki).";
+        var instagramButtons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        instagramButtons.Children.Add(instagramLoad);
+        instagramButtons.Children.Add(_instagramRemove);
+        var instagramRow = new DockPanel { Margin = new Thickness(0, 12, 0, 0) };
+        DockPanel.SetDock(instagramButtons, Dock.Right);
+        instagramRow.Children.Add(instagramButtons);
+        instagramRow.Children.Add(_instagram);
+        _instagramHelp = Secondary(
+            "Bejelentkezés: jelentkezz be az Instagramra a böngésződben, egy cookies.txt-exportáló bővítménnyel (olyannal, amely helyben ment) " +
+            "mentsd le az instagram.com sütijeit, majd töltsd be itt. A Pulse csak az instagram.com sütijeit tartja meg, titkosítva, és csak " +
+            "Instagram-letöltéshez adja át a yt-dlp-nek. A letöltés így a fiókodat használja; sok letöltésnél az Instagram korlátozhatja.");
+        _instagramHelp.Margin = new Thickness(0, 4, 0, 0);
+        if (secrets is null) instagramRow.Visibility = _instagramHelp.Visibility = Visibility.Collapsed;
+
         _hint = Secondary("");
         _hint.SetResourceReference(TextBlock.ForegroundProperty, "SystemFillColorCautionBrush");
         _hint.Margin = new Thickness(0, 10, 0, 0);
@@ -121,10 +153,13 @@ internal sealed class YouTubeWindow : Window
 
         var input = new StackPanel();
         input.Children.Add(linkLabel);
+        input.Children.Add(sites);
         input.Children.Add(_url);
         input.Children.Add(kinds);
         input.Children.Add(_quality);
         input.Children.Add(folderRow);
+        input.Children.Add(instagramRow);
+        input.Children.Add(_instagramHelp);
         input.Children.Add(_hint);
         input.Children.Add(_download);
 
@@ -188,9 +223,97 @@ internal sealed class YouTubeWindow : Window
         };
 
         ShowFolder();
+        ShowInstagram();
         KindChanged();
         Refresh();
     }
+
+    private void ShowInstagram()
+    {
+        if (_secrets is null) return;
+        var login = InstagramCookies.Parse(_secrets.Get(SecretStore.InstagramCookies));
+        bool expired = login?.SessionExpires is { } until && until < DateTimeOffset.Now;
+        _instagram.Text = login switch
+        {
+            null => "Instagram: nincs bejelentkezés (sok Reel így nem tölthető le, vagy hang nélkül jönne).",
+            { HasSession: false } => "Instagram: a betöltött sütikben nincs bejelentkezés.",
+            { SessionExpires: { } e } when expired => $"Instagram: a bejelentkezés lejárt ({e.LocalDateTime:yyyy. MM. dd.}), tölts be újat.",
+            { SessionExpires: { } e } => $"Instagram: bejelentkezve (lejár: {e.LocalDateTime:yyyy. MM. dd.}).",
+            _ => "Instagram: bejelentkezve.",
+        };
+        _instagramRemove.Visibility = login is null ? Visibility.Collapsed : Visibility.Visible;
+        _instagramHelp.Visibility = login is { HasSession: true } && !expired ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    /// <summary>
+    /// Reads a cookies.txt the user exported, keeps the instagram.com cookies only (encrypted, in
+    /// the secret store) and offers to delete the file, which holds the login in plain text.
+    /// </summary>
+    private void ImportInstagramCookies()
+    {
+        if (_secrets is null) return;
+        var dialog = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "Az Instagram sütijei (cookies.txt)",
+            Filter = "Süti-fájl (*.txt)|*.txt|Minden fájl (*.*)|*.*",
+        };
+        if (dialog.ShowDialog(this) != true) return;
+        string path = dialog.FileName;
+
+        InstagramLogin? login;
+        try
+        {
+            if (new FileInfo(path).Length > 5_000_000)
+            {
+                Warn("Ez a fájl túl nagy egy cookies.txt-hez.");
+                return;
+            }
+            login = InstagramCookies.Parse(File.ReadAllText(path));
+        }
+        catch (Exception ex)
+        {
+            Warn($"Nem sikerült beolvasni: {ex.Message}");
+            return;
+        }
+        if (login is null)
+        {
+            Warn("Ebben a fájlban nincs instagram.com-süti. Cookies.txt (Netscape) formátumú export kell, amelyben az instagram.com sütijei is benne vannak.");
+            return;
+        }
+        if (!login.HasSession)
+        {
+            Warn("Ebben a fájlban nincs bejelentkezett Instagram-munkamenet (sessionid süti). Jelentkezz be az Instagramra a böngésződben, és exportáld újra.");
+            return;
+        }
+
+        _secrets.Set(SecretStore.InstagramCookies, login.Text);
+        Log.Info($"Downloader: Instagram login imported ({login.Count} cookies)");
+        ShowInstagram();
+
+        var answer = MessageBox.Show(this,
+            $"Az Instagram-bejelentkezés betöltve ({login.Count} süti); a Pulse titkosítva tárolja.\n\n" +
+            $"A(z) {Path.GetFileName(path)} fájlban a bejelentkezésed titkosítatlanul van, és más oldalak sütijei is lehetnek benne. Törlöm véglegesen?",
+            "Pulse", MessageBoxButton.YesNo, MessageBoxImage.Question);
+        if (answer != MessageBoxResult.Yes) return;
+        try
+        {
+            File.Delete(path);
+            Log.Info("Downloader: the imported cookies file was deleted");
+        }
+        catch (Exception ex)
+        {
+            Warn($"Nem sikerült törölni: {ex.Message}");
+        }
+    }
+
+    private void RemoveInstagramCookies()
+    {
+        _secrets?.Set(SecretStore.InstagramCookies, null);
+        Log.Info("Downloader: Instagram login removed");
+        ShowInstagram();
+    }
+
+    private void Warn(string text) => MessageBox.Show(this, text, "Pulse", MessageBoxButton.OK, MessageBoxImage.Warning);
 
     /// <summary>Puts a link into the link box (control pipe, or a link handed over).</summary>
     public void SetLink(string url)
@@ -210,14 +333,14 @@ internal sealed class YouTubeWindow : Window
         Refresh();
     }
 
-    /// <summary>A YouTube link on the clipboard fills the empty link box (nothing is pasted over what is typed).</summary>
+    /// <summary>A video link (YouTube, TikTok, Instagram) on the clipboard fills the empty link box (nothing is pasted over what is typed).</summary>
     private void FillFromClipboard()
     {
         if (_url.Text.Length > 0) return;
         string? text = null;
         try { if (Clipboard.ContainsText()) text = Clipboard.GetText(); }
         catch (Exception ex) { Log.Debug($"YouTube window: clipboard busy ({ex.Message})"); }
-        if (VideoLinks.FindYouTube(text) is { } link)
+        if (VideoLinks.FindVideo(text) is { } link)
         {
             _url.Text = link;
             _url.SelectAll();

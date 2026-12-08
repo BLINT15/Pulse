@@ -30,6 +30,13 @@ public sealed class YouTubeDownloader : IToolProgress, IDisposable
 
     public YtDlpInstaller Installer => _installer;
 
+    /// <summary>
+    /// The login cookies (cookies.txt text) for a site, or null; asked at the start of each
+    /// download. Only Instagram has one today. The text goes into the job's temporary folder for
+    /// yt-dlp and is deleted with it.
+    /// </summary>
+    public Func<VideoSite, string?>? CookiesFor { get; set; }
+
     /// <summary>The list changed (a job was added, moved on, or removed).</summary>
     public event Action? Changed;
 
@@ -177,7 +184,18 @@ public sealed class YouTubeDownloader : IToolProgress, IDisposable
         string temp = Path.Combine(_installer.Directory, "work", job.Id.ToString(System.Globalization.CultureInfo.InvariantCulture) + "-" + Environment.ProcessId);
         Directory.CreateDirectory(temp);
         Directory.CreateDirectory(job.Request.Folder);
-        var args = YtDlpCommand.Build(job.Request, temp, tools);
+        var site = VideoLinks.SiteOf(job.Request.Url);
+        string? cookiesFile = null;
+        string? cookies = null;
+        try { cookies = CookiesFor?.Invoke(site); }
+        catch (Exception ex) { Log.Warn($"YouTube: #{job.Id} login cookies unreadable: {ex.Message}"); }
+        if (!string.IsNullOrEmpty(cookies))
+        {
+            cookiesFile = Path.Combine(temp, "cookies.txt");
+            File.WriteAllText(cookiesFile, cookies);
+            Log.Info($"YouTube: #{job.Id} uses the {site} login");
+        }
+        var args = YtDlpCommand.Build(job.Request, temp, tools, cookiesFile);
 
         var psi = new ProcessStartInfo(tools.YtDlp)
         {
@@ -196,6 +214,7 @@ public sealed class YouTubeDownloader : IToolProgress, IDisposable
 
         var sw = Stopwatch.StartNew();
         string? lastError = null;
+        bool loginRejected = false;
         var current = job with { Status = JobStatus.Downloading, Stage = "Indul…" };
         lock (_lock) Replace(current);
         RaiseChanged();
@@ -206,6 +225,7 @@ public sealed class YouTubeDownloader : IToolProgress, IDisposable
             if (e is null) return;
             if (e is WarningEvent w)
             {
+                if (w.Message.Contains("cookies are no longer valid", StringComparison.OrdinalIgnoreCase)) loginRejected = true;
                 if (!w.Message.StartsWith("Unknown codec", StringComparison.Ordinal)) Log.Info($"YouTube: #{job.Id} warning: {w.Message}");
                 return;
             }
@@ -251,7 +271,8 @@ public sealed class YouTubeDownloader : IToolProgress, IDisposable
         if (code != 0)
         {
             Log.Warn($"YouTube: #{job.Id} failed ({code}) after {sw.Elapsed.TotalSeconds:0} s: {lastError}");
-            return job with { Status = JobStatus.Failed, Stage = "Hiba", Error = JobProgress.ExplainError(lastError), BytesPerSecond = null, EtaSeconds = null };
+            string error = JobProgress.ExplainFailure(lastError, usedLogin: cookiesFile is not null, loginRejected);
+            return job with { Status = JobStatus.Failed, Stage = "Hiba", Error = error, BytesPerSecond = null, EtaSeconds = null };
         }
 
         long? bytes = job.FilePath is { } f && File.Exists(f) ? new FileInfo(f).Length : null;
