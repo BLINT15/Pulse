@@ -26,6 +26,10 @@ public static class TaskbarProbe
     private const string InputSiteClass = "Windows.UI.Input.InputSite.WindowClass";
     private const string FrameId = "TaskbarFrame";
     private const string WidgetsButtonId = "WidgetsButton";
+    // Since the 2026-12 update (build 26300.10248) the frame holds one group that spans from the
+    // Start button to the screen edge, with the task icons and the tray icons side by side in it.
+    internal const string RepeaterId = "TaskbarFrameRepeater";
+    internal const string TrayIconId = "SystemTrayIcon";
 
     public static ProbeResult Probe(TaskbarInfo taskbar)
     {
@@ -81,12 +85,13 @@ public static class TaskbarProbe
             frame ??= root.FindDescendant(FrameId);
             if (frame is null) return new ProbeResult([], null, "uia", TimeSpan.Zero, "UIA: TaskbarFrame not found");
 
-            foreach (var child in frame.Children(null, out _))
+            var items = frame.Children(RepeaterId, out var repeater);
+            if (repeater is not null)
             {
-                var rect = AddRect(obstacles, child.Bounds, taskbar.Bounds);
-                if (rect is { } r && child.AutomationId != WidgetsButtonId)
-                    main = main is { } m ? m.Union(r) : r;
+                using (repeater)
+                    items = [.. items.Where(c => c.AutomationId != RepeaterId), .. repeater.Children(null, out _)];
             }
+            main = AddFrameItems(items, taskbar.Bounds, obstacles);
         }
         finally
         {
@@ -94,6 +99,23 @@ public static class TaskbarProbe
         }
 
         return new ProbeResult(obstacles, main, "uia", TimeSpan.Zero, null);
+    }
+
+    /// <summary>
+    /// The items of the taskbar frame (the repeater group already opened up): each one is an
+    /// obstacle, and all but the Widgets button and the tray icons make up the main cluster, the
+    /// task icons that widgets go before or after. Returns that cluster.
+    /// </summary>
+    internal static RectPx? AddFrameItems(IEnumerable<UiaChild> items, RectPx taskbar, List<RectPx> obstacles)
+    {
+        RectPx? main = null;
+        foreach (var item in items)
+        {
+            var rect = AddRect(obstacles, item.Bounds, taskbar);
+            if (rect is { } r && item.AutomationId is not (WidgetsButtonId or TrayIconId))
+                main = main is { } m ? m.Union(r) : r;
+        }
+        return main;
     }
 
     /// <summary>
