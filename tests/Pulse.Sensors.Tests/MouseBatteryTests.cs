@@ -201,6 +201,20 @@ public class MouseBatteryTests
         Assert.False(HidPpLink.IsHidPp(0x000B, 2, 2));
     }
 
+    [Fact]
+    public void A_late_reply_to_another_software_id_does_not_answer_the_next_request()
+    {
+        // Two feature lookups look alike; only the software id tells them apart.
+        var first = HidPp.WithSoftwareId(HidPp.Request(1, 0, 0, [0x10, 0x04]), 0x0A);
+        var second = HidPp.WithSoftwareId(HidPp.Request(1, 0, 0, [0x10, 0x00]), 0x0B);
+        var lateReplyToFirst = Long(0x11, 0x01, 0x00, 0x0A, 7, 0, 0);
+
+        Assert.Equal(ReplyKind.Reply, HidPp.Match(lateReplyToFirst, first).Kind);
+        Assert.Equal(ReplyKind.None, HidPp.Match(lateReplyToFirst, second).Kind);
+        Assert.Equal(0x0B, second[3]);
+        Assert.Equal(0x1B, HidPp.WithSoftwareId(HidPp.Request(1, 0, 1, [0, 0, 0x5A]), 0x0B)[3]); // the function stays
+    }
+
     [Theory]
     [InlineData(true, 0, null, true)]    // older receiver: HID++ 1.0 error to the 2.0 ping
     [InlineData(false, 1, null, true)]   // protocol 1.x

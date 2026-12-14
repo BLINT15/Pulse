@@ -80,6 +80,17 @@ internal static class HidPp
         return report;
     }
 
+    /// <summary>Our software ids, used in turn, so that a reply arriving after its request timed out
+    /// never passes for the answer to the next request (feature lookups all look alike).</summary>
+    public static ReadOnlySpan<byte> SoftwareIds => [0x0A, 0x0B, 0x0C, 0x0D];
+
+    /// <summary>The request with another of our software ids.</summary>
+    public static byte[] WithSoftwareId(byte[] request, byte softwareId)
+    {
+        request[3] = (byte)((request[3] & 0xF0) | (softwareId & 0x0F));
+        return request;
+    }
+
     /// <summary>Whether <paramref name="report"/> answers <paramref name="request"/>, and how.</summary>
     public static HidPpReply Match(ReadOnlySpan<byte> report, ReadOnlySpan<byte> request)
     {

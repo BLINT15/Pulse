@@ -32,6 +32,7 @@ public sealed class MouseBatteryService : IBatteryDevice
     private volatile int _linkCount;
     private volatile string _device = "";
     private int _unsolicited;
+    private int _requestCount; // the service thread's only
     private volatile BatteryState _state = BatteryState.None;
     private volatile BatteryState? _test;
     private bool _started;
@@ -331,6 +332,9 @@ public sealed class MouseBatteryService : IBatteryDevice
     /// <summary>Sends a request and waits for its answer; other reports are queued for <see cref="Handle"/>.</summary>
     private HidPpReply Exchange(HidPpLink link, byte[] request)
     {
+        // A late reply to an earlier, timed-out request must not answer this one: the 2026-12-14
+        // case was a feature lookup for 0x1000 taking the reply meant for 0x1004 (index 7).
+        HidPp.WithSoftwareId(request, HidPp.SoftwareIds[_requestCount++ % HidPp.SoftwareIds.Length]);
         if (!link.Send(request)) return HidPpReply.None;
         long deadline = Now + ReplyTimeoutMs;
         var handles = new WaitHandle[link.Channels.Count + 1];
