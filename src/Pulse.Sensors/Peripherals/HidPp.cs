@@ -54,6 +54,18 @@ internal static class HidPp
     /// <summary>Device types of DEVICE_NAME (0x0005) function 2 that count as a mouse: mouse, trackpad, trackball.</summary>
     public static bool IsPointer(int deviceType) => deviceType is 3 or 4 or 5;
 
+    /// <summary>Device type of DEVICE_NAME function 2 for a receiver.</summary>
+    public const int ReceiverType = 7;
+
+    /// <summary>
+    /// Whether the interface is a receiver (its devices sit in slots 1-6) rather than a device on
+    /// its own cable. Older receivers answer a ping to themselves with HID++ 1.0 (an error to the
+    /// 2.0 request, or protocol 1); newer LIGHTSPEED ones speak HID++ 2.0+ themselves and
+    /// call themselves a receiver in DEVICE_NAME. <paramref name="deviceType"/> is null when unknown.
+    /// </summary>
+    public static bool IsReceiver(ReplyKind ping, byte protocol, int? deviceType) =>
+        ping == ReplyKind.Error || protocol < 2 || deviceType == ReceiverType;
+
     /// <summary>A request; short when the parameters fit (and a short collection exists), long otherwise.</summary>
     public static byte[] Request(byte device, byte feature, byte function, ReadOnlySpan<byte> parameters, bool shortAllowed = true)
     {

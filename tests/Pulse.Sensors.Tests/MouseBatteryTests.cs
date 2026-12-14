@@ -200,4 +200,13 @@ public class MouseBatteryTests
         Assert.False(HidPpLink.IsHidPp(0xFF01, 32, 0));
         Assert.False(HidPpLink.IsHidPp(0x000B, 2, 2));
     }
+
+    [Theory]
+    [InlineData(true, 0, null, true)]    // older receiver: HID++ 1.0 error to the 2.0 ping
+    [InlineData(false, 1, null, true)]   // protocol 1.x
+    [InlineData(false, 4, 7, true)]      // newer receiver: HID++ 4.2 and type "receiver"
+    [InlineData(false, 4, 3, false)]     // a mouse on its cable
+    [InlineData(false, 4, null, false)]  // 2.0+ without a name feature: a device
+    public void Tells_a_receiver_from_a_device_on_its_cable(bool error, byte protocol, int? type, bool receiver) =>
+        Assert.Equal(receiver, HidPp.IsReceiver(error ? ReplyKind.Error : ReplyKind.Reply, protocol, type));
 }

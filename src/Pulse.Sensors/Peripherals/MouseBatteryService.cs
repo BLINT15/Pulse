@@ -210,13 +210,26 @@ public sealed class MouseBatteryService : IBatteryDevice
                 // A receiver answers for itself with HID++ 1.0 (an error to this 2.0 request); a device on its cable with 2.0+.
                 var ping = Exchange(link, HidPp.Request(HidPp.Receiver, 0, 1, [0, 0, 0x5A], link.Short is not null));
                 if (ping.Kind == ReplyKind.None) continue;
-                link.IsReceiver = ping.Kind == ReplyKind.Error || ping.Payload[0] < 2;
+                byte protocol = ping.Kind == ReplyKind.Reply ? ping.Payload[0] : (byte)0;
+                int? type = ping.Kind == ReplyKind.Reply && protocol >= 2 ? DeviceType(link, HidPp.Receiver) : null;
+                link.IsReceiver = HidPp.IsReceiver(ping.Kind, protocol, type);
+                Log.Info($"Mouse battery: PID {link.ProductId} is {(link.IsReceiver == true ? "a receiver" : "a device")} (HID++ {protocol}{(type is { } t ? $", type {t}" : "")})");
             }
             byte[] slots = link.IsReceiver == true ? [1, 2, 3, 4, 5, 6] : [HidPp.Receiver];
             foreach (byte slot in slots)
                 if (Identify(link, slot) is { } mouse) return mouse;
         }
         return null;
+    }
+
+    /// <summary>The DEVICE_NAME device type of what answers at this index, or null.</summary>
+    private int? DeviceType(HidPpLink link, byte slot)
+    {
+        bool shortOk = link.Short is not null;
+        var index = Exchange(link, HidPp.Request(slot, 0, 0, [(byte)(HidPp.DeviceName >> 8), (byte)HidPp.DeviceName], shortOk));
+        if (index.Kind != ReplyKind.Reply || index.Payload[0] == 0) return null;
+        var type = Exchange(link, HidPp.Request(slot, index.Payload[0], 2, [], shortOk));
+        return type.Kind == ReplyKind.Reply ? type.Payload[0] : null;
     }
 
     private Mouse? Identify(HidPpLink link, byte slot)
